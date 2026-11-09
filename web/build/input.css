@@ -1,0 +1,45 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { font-family: Inconsolata, ui-monospace, monospace; }
+  body { @apply bg-cream text-espresso antialiased; }
+  h1, h2, h3 { @apply text-espresso font-semibold; }
+}
+
+@layer components {
+  .card { @apply bg-card rounded-xl2 shadow-soft border border-line p-5; }
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold
+          transition-colors cursor-pointer select-none; }
+  .btn-primary { @apply btn bg-caramel text-white hover:bg-caramel-dark; }
+  .btn-ghost { @apply btn bg-white text-espresso border border-line hover:border-caramel hover:text-caramel; }
+  .btn-danger { @apply btn bg-white text-red-700 border border-red-200 hover:bg-red-50; }
+  .btn:disabled { @apply opacity-50 cursor-not-allowed; }
+  .field-label { @apply block text-xs font-semibold uppercase tracking-wide text-taupe mb-1; }
+  .input { @apply w-full rounded-lg border border-line bg-white px-3 py-2 text-sm text-espresso
+           focus:outline-none focus:ring-2 focus:ring-caramel/40 focus:border-caramel; }
+  .badge { @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold; }
+  .badge-ok { @apply badge bg-green-100 text-green-800; }
+  .badge-warn { @apply badge bg-amber-100 text-amber-800; }
+  .badge-off { @apply badge bg-stone-200 text-stone-600; }
+  .step-btn { @apply flex items-center rounded-lg px-2 py-1.5 text-taupe hover:text-caramel; }
+  .step-dot { @apply flex h-8 w-8 items-center justify-center rounded-full text-sm font-bold border-2; }
+  .step-active { @apply step-dot bg-caramel text-white border-caramel; }
+  .step-idle { @apply step-dot bg-white text-taupe border-line; }
+  .step-done { @apply step-dot bg-green-100 text-green-800 border-green-300; }
+
+  /* Hover tooltip: put class="tip" and data-tip="explanation" on any element. */
+  .tip { @apply relative; }
+  .tip:hover::after {
+    content: attr(data-tip);
+    @apply absolute left-1/2 bottom-full z-50 mb-2 w-64 -translate-x-1/2 rounded-lg bg-espresso
+           px-3 py-2 text-xs font-normal normal-case tracking-normal text-cream shadow-soft;
+    white-space: normal;
+    line-height: 1.45;
+  }
+  .tip:hover::before {
+    content: "";
+    @apply absolute left-1/2 bottom-full z-50 mb-1 -translate-x-1/2 border-4 border-transparent border-t-espresso;
+  }
+}
