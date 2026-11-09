@@ -184,6 +184,20 @@ class Pipeline:
             "global_id": None, "finalized": False, "match_result": None,
         }
 
+    def _save_thumb(self, track):
+        """Store the track's best crop as a small image so results can show WHO an ID is."""
+        best = track["keeper"].best()
+        if not best:
+            return
+        thumbs = self.run_dir / "thumbs"
+        thumbs.mkdir(parents=True, exist_ok=True)
+        crop = best[0]["crop"]
+        height = crop.shape[0]
+        if height > 220:
+            scale = 220.0 / height
+            crop = cv2.resize(crop, (max(1, int(crop.shape[1] * scale)), 220))
+        cv2.imwrite(str(thumbs / f"{track['track_key'].replace(':', '_')}.jpg"), crop)
+
     def _embed(self, embedder, track):
         """Average a track's best crops into one embedding."""
         if embedder is None:
@@ -208,6 +222,7 @@ class Pipeline:
             track["match_result"] = result
             track["low_evidence"] = track["frames_seen"] < self.config.get("min_track_frames", 5)
             self._log_identity(track, result, now)
+            self._save_thumb(track)
             self.logger.log_embedding(track["track_key"], track["camera"], "person",
                                       track["last_time"], result["global_id"], None,
                                       track.get("_embedding"))
@@ -225,7 +240,9 @@ class Pipeline:
             self.car_gallery, track["camera"], now,
             mode=self.config.get("car_linking", "plate_then_appearance"),
             vehicle_threshold=self.config.get("vehicle_match_threshold", 0.3),
-            margin_threshold=self.config.get("margin_threshold", 0.05))
+            margin_threshold=self.config.get("margin_threshold", 0.05),
+            plate_max_edits=self.config.get("plate_max_edits", 1),
+            look_alikes=self.look_alikes)
         track["global_id"] = result["global_id"]
         track["finalized"] = True
         track["match_result"] = result
@@ -233,6 +250,7 @@ class Pipeline:
         track["plate_unreadable"] = not plate["confident"]
         self._log_identity(track, result, now, plate_text=plate["corrected_text"])
         self._log_plate(track, plate)
+        self._save_thumb(track)
         self.logger.log_embedding(track["track_key"], track["camera"], track["class_name"],
                                   track["last_time"], result["global_id"], plate_text, embedding)
 

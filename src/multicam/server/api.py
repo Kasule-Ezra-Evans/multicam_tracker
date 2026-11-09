@@ -26,6 +26,14 @@ from .replay import load_replay, video_path_for_camera
 WEB_DIR = PROJECT_ROOT / "web" / "static"
 
 
+def _downscale(frame, width):
+    """Shrink a frame to a maximum width for fast preview streaming."""
+    if not width or frame.shape[1] <= width:
+        return frame
+    scale = width / frame.shape[1]
+    return cv2.resize(frame, (width, int(frame.shape[0] * scale)), interpolation=cv2.INTER_AREA)
+
+
 class TargetRequest(BaseModel):
     camera_id: str
     time: float
@@ -95,15 +103,30 @@ def create_app(workspace=None):
         return FileResponse(camera["path"], media_type="video/mp4")
 
     @app.get("/api/cameras/{camera_id}/frame")
-    def camera_frame(camera_id: str, t: float = 0.0):
+    def camera_frame(camera_id: str, t: float = 0.0, w: int = 0):
         camera = workspace.get_camera(camera_id)
         if not camera:
             raise HTTPException(404, "Unknown camera")
         frame, _, _ = frame_at(camera["path"], t)
         if frame is None:
             raise HTTPException(400, "Could not read frame")
+        frame = _downscale(frame, w)
         ok, buffer = cv2.imencode(".jpg", frame)
         return Response(content=buffer.tobytes(), media_type="image/jpeg")
+
+    @app.get("/api/cameras/{camera_id}/detect")
+    def camera_detect(camera_id: str, t: float = 0.0):
+        """Detections on one frame, so the UI can highlight what a click would select."""
+        camera = workspace.get_camera(camera_id)
+        if not camera:
+            raise HTTPException(404, "Unknown camera")
+        frame, _, _ = frame_at(camera["path"], t)
+        if frame is None:
+            raise HTTPException(400, "Could not read frame")
+        detector = workspace.get_detector(workspace.effective_config())
+        return [{"box": [round(v, 1) for v in d["box"]], "cls": d["cls"],
+                 "class_name": d["class_name"], "conf": round(d["conf"], 3)}
+                for d in detector.detect(frame)]
 
     @app.get("/api/cameras/{camera_id}/thumb")
     def camera_thumb(camera_id: str):
@@ -250,7 +273,7 @@ def create_app(workspace=None):
         return FileResponse(path, media_type="video/mp4")
 
     @app.get("/api/runs/{run_id}/frame/{camera_id}")
-    def run_frame(run_id: str, camera_id: str, t: float = 0.0):
+    def run_frame(run_id: str, camera_id: str, t: float = 0.0, w: int = 0):
         """Server-decoded JPEG frame; works with any codec the browser can't play."""
         path = video_path_for_camera(RUNS_DIR / run_id, camera_id)
         if not path or not Path(path).exists():
@@ -258,9 +281,20 @@ def create_app(workspace=None):
         frame, _, _ = frame_at(path, t)
         if frame is None:
             raise HTTPException(400, "Could not read frame")
+        frame = _downscale(frame, w)
         ok, buffer = cv2.imencode(".jpg", frame)
         return Response(content=buffer.tobytes(), media_type="image/jpeg",
                         headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/runs/{run_id}/thumb/{track_key}")
+    def run_thumb(run_id: str, track_key: str):
+        """Representative crop of one tracked object, for the results tables."""
+        base = (RUNS_DIR / run_id / "thumbs").resolve()
+        name = track_key.replace(":", "_") + ".jpg"
+        target = (base / name).resolve()
+        if not str(target).startswith(str(base)) or not target.exists():
+            raise HTTPException(404, "No thumbnail for this track")
+        return FileResponse(target, media_type="image/jpeg")
 
     @app.get("/api/runs/{run_id}/file")
     def run_file(run_id: str, path: str):
@@ -280,6 +314,16 @@ def create_app(workspace=None):
     def start_compare(request: dict = Body(...)):
         try:
             return jobs.start_comparison(request.get("experiment", ""))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    @app.post("/api/compare-models")
+    def start_model_compare(request: dict = Body(...)):
+        """Wizard: vary one component over the same uploaded footage."""
+        try:
+            return jobs.start_model_compare(request.get("vary_key", ""),
+                                            request.get("options", []),
+                                            request.get("base") or None)
         except ValueError as error:
             raise HTTPException(400, str(error))
 

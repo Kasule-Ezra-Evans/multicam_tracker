@@ -1,3 +1,16 @@
 classes:
 - 0
 - 2
+detector: yolo11n
+tracker: bytetrack
+reid: auto
+vehicle_reid: auto
+plate_detector: plate_yolov8n
+ocr: paddleocr
+process_fps: 10
+imgsz: 640
+conf: 0.25
+match_threshold: 0.4
+vehicle_match_threshold: 0.2
+min_track_frames: 5
+car_linking: plate_then_appearance

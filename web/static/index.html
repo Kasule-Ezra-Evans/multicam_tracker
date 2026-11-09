@@ -22,6 +22,7 @@
         <button data-step="models"  class="step-btn"><span class="step-dot step-idle" data-dot="models">3</span><span class="ml-2 text-sm">Models</span></button>
         <button data-step="run"     class="step-btn"><span class="step-dot step-idle" data-dot="run">4</span><span class="ml-2 text-sm">Analyse</span></button>
         <button data-step="results" class="step-btn"><span class="step-dot step-idle" data-dot="results">5</span><span class="ml-2 text-sm">Results</span></button>
+        <button data-step="compare" class="step-btn"><span class="step-dot step-idle" data-dot="compare">6</span><span class="ml-2 text-sm">Compare</span></button>
       </nav>
       <button id="open-library" class="btn-ghost text-xs">Model library</button>
     </div>
@@ -105,6 +106,12 @@
       <h2 class="text-xl">3 · Choose how the analysis works</h2>
       <p class="mt-1 text-sm text-taupe">Sensible defaults are pre-selected. Hover any item for a plain-English
         explanation. Green = ready to use now.</p>
+      <div class="mt-4 flex flex-wrap items-center gap-2">
+        <span class="text-xs uppercase tracking-wide text-taupe">Quick presets:</span>
+        <button class="btn-ghost text-xs tip" data-preset="fast" data-tip="Analyses fewer, smaller frames. Quick first look; may miss small or fast objects.">Fast preview</button>
+        <button class="btn-ghost text-xs tip" data-preset="balanced" data-tip="A good middle ground for most footage.">Balanced</button>
+        <button class="btn-ghost text-xs tip" data-preset="accurate" data-tip="Analyses more frames at higher resolution with the bigger models. Slowest but most thorough.">Most accurate</button>
+      </div>
       <div id="model-cards" class="mt-5 grid gap-4 md:grid-cols-2"></div>
 
       <details class="mt-6 rounded-xl2 border border-line bg-white p-4">
@@ -170,16 +177,15 @@
         <input id="id-filter" class="input w-40" placeholder="Only IDs, e.g. 1,2">
       </div>
 
+      <div id="recipe-card" class="card mt-8"></div>
+
+      <h3 class="mt-8 text-sm font-semibold">Who was found — in plain words</h3>
+      <div id="story-cards" class="mt-3 grid gap-4 md:grid-cols-2 lg:grid-cols-3"></div>
+
       <div class="mt-8 grid gap-6 lg:grid-cols-2">
         <div>
-          <h3 class="text-sm font-semibold">Who was found</h3>
-          <div class="card mt-2 max-h-96 overflow-auto p-0">
-            <table class="w-full text-sm" id="identity-table">
-              <thead class="sticky top-0 bg-white text-left text-xs uppercase tracking-wide text-taupe">
-                <tr><th class="p-2">ID</th><th class="p-2">Type</th><th class="p-2">Cameras</th><th class="p-2">Seen</th><th class="p-2">How matched</th><th class="p-2">Plate</th></tr>
-              </thead><tbody></tbody>
-            </table>
-          </div>
+          <h3 class="text-sm font-semibold">Worth a human check</h3>
+          <div id="needs-review" class="card mt-2"></div>
         </div>
         <div>
           <h3 class="text-sm font-semibold">At a glance</h3>
@@ -189,6 +195,45 @@
 
       <h3 class="mt-8 text-sm font-semibold">Performance charts — hover a chart, click Download to save for your report</h3>
       <div id="charts" class="mt-3 grid gap-4 md:grid-cols-2"></div>
+    </section>
+    <!-- STEP 6 : COMPARE -->
+    <section id="panel-compare" class="panel hidden">
+      <h2 class="text-xl">6 · Compare models on the same footage</h2>
+      <p class="mt-1 text-sm text-taupe">Pick one part of the system to change, choose two or more options, and the app
+        re-analyses the <i>same</i> videos once per option. You then see speed, memory and what each found, side by side,
+        with a plain-English recommendation.</p>
+
+      <div class="card mt-5">
+        <div class="grid gap-4 md:grid-cols-[260px_1fr]">
+          <div>
+            <label class="field-label tip" data-tip="The single part of the system to swap between runs. Everything else stays identical so the comparison is fair.">What do you want to compare? ⓘ</label>
+            <select id="cmp-vary" class="input">
+              <option value="detector">Detector (find people & cars)</option>
+              <option value="reid">Person recognition</option>
+              <option value="tracker">Motion tracker</option>
+              <option value="ocr">Plate reader</option>
+              <option value="process_fps">Frames per second</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Options to test (tick 2 or more)</label>
+            <div id="cmp-options" class="flex flex-wrap gap-2"></div>
+          </div>
+        </div>
+        <div class="mt-4 flex items-center gap-3">
+          <button id="cmp-run" class="btn-primary">Compare these on my footage</button>
+          <p id="cmp-status" class="text-sm text-taupe"></p>
+        </div>
+      </div>
+      <div id="cmp-results" class="mt-6"></div>
+
+      <h3 class="mt-10 text-sm font-semibold">Or compare two finished analyses</h3>
+      <div class="card mt-2 flex flex-wrap items-end gap-3">
+        <div class="w-56"><label class="field-label">Analysis A</label><select id="rr-a" class="input"></select></div>
+        <div class="w-56"><label class="field-label">Analysis B</label><select id="rr-b" class="input"></select></div>
+        <button id="rr-run" class="btn-ghost">Compare A vs B</button>
+      </div>
+      <div id="rr-results" class="mt-4"></div>
     </section>
   </main>
 

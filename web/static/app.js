@@ -44,7 +44,7 @@ function download(filename, blobOrUrl) {
 }
 
 /* ---------------- wizard steps ---------------- */
-const STEPS = ["upload", "select", "models", "run", "results"];
+const STEPS = ["upload", "select", "models", "run", "results", "compare"];
 const stepDone = { upload: false, select: false, models: false, run: false, results: false };
 function showStep(name) {
   STEPS.forEach((s) => $("panel-" + s).classList.toggle("hidden", s !== name));
@@ -56,6 +56,7 @@ function showStep(name) {
   if (name === "models") refreshModelCards();
   if (name === "run") refreshRuns();
   if (name === "results") refreshReplayRuns();
+  if (name === "compare") refreshComparePanel();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 document.querySelectorAll("#stepper .step-btn").forEach((b) => b.addEventListener("click", () => showStep(b.dataset.step)));
@@ -254,18 +255,13 @@ $("play-canvas").addEventListener("click", async (event) => {
     const camera = cameras.find((c) => c.id === $("target-camera").value);
     const target = await jsonPost("/api/targets", { camera_id: camera.id, time: selectPlayer.current, x, y, kind: targetKind });
     stepDone.select = true;
+    lastClickBox = target.box;
     toast(`Added ${target.kind} #${target.global_id}${target.plate ? " (plate " + target.plate + ")" : ""}`);
     $("click-status").textContent = `Selected ${target.kind} #${target.global_id}. Click more, or continue.`;
-    drawClickBox(target.box);
+    drawHover(null);
     refreshTargets();
   } catch (e) { toast(e.message, "error"); $("click-status").textContent = e.message; }
 });
-function drawClickBox(box) {
-  const canvas = $("play-canvas"), ctx = canvas.getContext("2d");
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = "#A3704C"; ctx.lineWidth = Math.max(3, canvas.width / 240);
-  ctx.strokeRect(box[0], box[1], box[2] - box[0], box[3] - box[1]);
-}
 async function refreshTargets() {
   targets = await api("/api/targets");
   $("target-count").textContent = `(${targets.length})`;
@@ -418,12 +414,19 @@ $("start-run").addEventListener("click", async () => {
 });
 function pollRun(id) {
   clearTimeout(runPoll);
+  const started = performance.now();
   const tick = async () => {
     const job = await api("/api/runs/" + id);
     const pct = Math.round((job.progress || 0) * 100);
     $("run-bar").style.width = pct + "%";
+    let eta = "";
+    if (job.status === "running" && job.progress > 0.02) {
+      const elapsed = (performance.now() - started) / 1000;
+      const total = elapsed / job.progress;
+      eta = ` · about ${Math.max(1, Math.round(total - elapsed))} s left`;
+    }
     $("run-status").textContent = job.status === "running"
-      ? `Reading videos, finding people & cars, matching across cameras… ${pct}%`
+      ? `Reading videos, finding people & cars, matching across cameras… ${pct}%${eta}`
       : job.status === "done" ? "Finished — opening your results." : "Stopped or failed: " + (job.error || "");
     if (job.status === "running") { runPoll = setTimeout(tick, 1200); return; }
     $("start-run").disabled = false;
@@ -457,7 +460,9 @@ async function loadReplay() {
   plateLookup = null;
   buildSummaryCards();
   buildReplayVideos();
-  buildIdentityTable();
+  buildStoryCards();
+  buildNeedsReview();
+  buildRecipe();
   buildSummaryTable();
   buildCharts();
   setReplayTime(0);
@@ -502,7 +507,7 @@ function buildReplayVideos() {
     const img = wrap.querySelector("img"), canvas = wrap.querySelector("canvas");
     const player = new Player({
       img, canvas, mode: "frame", fps: camera.fps || 10, duration: camera.duration || 0,
-      frameUrl: (t) => `/api/runs/${replay.run_id}/frame/${camera.id}?t=${t.toFixed(3)}`,
+      frameUrl: (t) => `/api/runs/${replay.run_id}/frame/${camera.id}?t=${t.toFixed(3)}&w=960`,
       onFrame: drawOverlays,
     });
     replayPlayers.push({ camera, player, canvas, img, rows, times: rows.map((r) => r.time) });
@@ -594,27 +599,58 @@ $("rp-speed").addEventListener("change", () => { if (replayPlaying) { stopReplay
 $("rp-seek").addEventListener("input", () => { setReplayTime((Number($("rp-seek").value) / 1000) * maxDuration()); drawOverlays(); });
 ["trails-toggle", "trail-length", "id-filter"].forEach((id) => $(id).addEventListener("change", drawOverlays));
 
-function buildIdentityTable() {
-  const grouped = {};
-  replay.identities.forEach((row) => {
-    const e = grouped[row.global_id] || (grouped[row.global_id] = { id: row.global_id, cls: row.class, cams: new Set(), first: Infinity, last: -Infinity, by: new Set(), plate: row.plate_text });
-    row.cameras.split(",").forEach((c) => e.cams.add(c));
-    e.first = Math.min(e.first, Number(row.first_time)); e.last = Math.max(e.last, Number(row.last_time));
-    e.by.add(row.matched_by); if (row.plate_text) e.plate = row.plate_text;
+function buildStoryCards() {
+  const box = $("story-cards");
+  const stories = replay.stories || [];
+  box.innerHTML = stories.length ? "" : '<p class="text-sm text-taupe">Nothing identified in this run.</p>';
+  stories.forEach((s) => {
+    const card = document.createElement("div");
+    card.className = "card flex gap-3 p-3";
+    card.innerHTML = `
+      <img src="${s.thumb}" class="h-20 w-16 rounded-lg object-cover bg-cream" alt="" onerror="this.style.visibility='hidden'">
+      <div class="min-w-0 flex-1">
+        <p class="text-sm font-semibold">
+          <span class="mr-1 inline-block h-3 w-3 rounded-full" style="background:${idColor(s.id)}"></span>
+          ${s.cls} #${s.id} ${s.seeded ? '<span class="badge-ok ml-1">your click</span>' : ""}
+        </p>
+        <p class="mt-1 text-xs leading-relaxed text-taupe">${s.story}</p>
+        <p class="mt-1 text-xs">
+          <button class="btn-ghost text-xs" data-focus="${s.id}">Show in replay</button>
+        </p>
+      </div>`;
+    box.appendChild(card);
   });
-  const howFriendly = { plate: "by number plate", appearance: "by appearance", new: "first sighting" };
-  const body = $("identity-table").querySelector("tbody");
-  body.innerHTML = "";
-  Object.values(grouped).sort((a, b) => Number(a.id) - Number(b.id)).forEach((e) => {
-    const tr = document.createElement("tr");
-    tr.className = "border-t border-line";
-    tr.innerHTML = `<td class="p-2"><span class="inline-block h-3 w-3 rounded-full" style="background:${idColor(e.id)}"></span> #${e.id}</td>
-      <td class="p-2">${e.cls}</td><td class="p-2 text-taupe">${[...e.cams].join(", ")}</td>
-      <td class="p-2 text-taupe">${fmt(e.first)}–${fmt(e.last)} s</td>
-      <td class="p-2 text-taupe">${[...e.by].map((b) => howFriendly[b] || b).join(", ")}</td>
-      <td class="p-2">${e.plate || "–"}</td>`;
-    body.appendChild(tr);
-  });
+  box.querySelectorAll("[data-focus]").forEach((b) => b.addEventListener("click", () => {
+    $("id-filter").value = b.dataset.focus;
+    drawOverlays();
+    $("replay-videos").scrollIntoView({ behavior: "smooth", block: "center" });
+    toast("Replay now shows only #" + b.dataset.focus);
+  }));
+}
+function buildNeedsReview() {
+  const box = $("needs-review");
+  const stories = (replay.stories || []).filter((s) => s.uncertain);
+  const plates = (replay.plates || []).filter((p) => p.corrected_text && Number(p.confidence) < 0.7);
+  if (!stories.length && !plates.length) {
+    box.innerHTML = '<p class="text-sm text-taupe">Nothing flagged — every match looked confident.</p>';
+    return;
+  }
+  let html = '<ul class="space-y-2 text-sm">';
+  stories.forEach((s) => { html += `<li>• ${s.cls} #${s.id}: matched across cameras but the margin was small — check the replay.</li>`; });
+  plates.forEach((p) => { html += `<li>• Plate read “${p.corrected_text}” with only ${Math.round(Number(p.confidence) * 100)}% confidence — verify by eye.</li>`; });
+  box.innerHTML = html + "</ul>";
+}
+function buildRecipe() {
+  const cfg = replay.config || {};
+  const models = (replay.models || []).filter((m) => m.name);
+  const named = { detector: "find people & cars", tracker: "follow movement", reid: "recognise people",
+    vehicle_reid: "recognise cars", plate_detector: "find plates", ocr: "read plates" };
+  const lines = models.map((m) => `<span class="badge-ok mr-1">${m.name}</span> ${named[m.type] || m.type}`).join(" · ");
+  $("recipe-card").innerHTML = `
+    <p class="text-xs uppercase tracking-wide text-taupe">Recipe used for this analysis</p>
+    <p class="mt-2 text-sm leading-relaxed">${lines || "–"}</p>
+    <p class="mt-2 text-xs text-taupe">Settings: ${cfg.process_fps ?? "–"} frames/s · detector input ${cfg.imgsz ?? "–"}px ·
+      car matching “${(cfg.car_linking || "").replace(/_/g, " ")}” · person strictness ${cfg.match_threshold ?? "–"} · car strictness ${cfg.vehicle_match_threshold ?? "–"}</p>`;
 }
 function buildSummaryTable() {
   const s = replay.summary;
@@ -791,6 +827,173 @@ $("download-all").addEventListener("click", async () => {
   await jsonPost("/api/models/download", { all: true });
   $("models-status").textContent = "Done.";
   refreshLibrary(); refreshModelCards();
+});
+
+/* ---------------- hover: show what a click would select ---------------- */
+let hoverCache = { key: null, dets: [] }, lastClickBox = null;
+async function hoverDetections() {
+  const camera = cameras.find((c) => c.id === $("target-camera").value);
+  if (!camera || !selectPlayer) return [];
+  const t = Math.round(selectPlayer.current * 10) / 10;
+  const key = camera.id + "@" + t;
+  if (hoverCache.key !== key) {
+    hoverCache.key = key;
+    hoverCache.dets = await api(`/api/cameras/${camera.id}/detect?t=${t}`).catch(() => []);
+  }
+  return hoverCache.dets;
+}
+function drawHover(box, label) {
+  const canvas = $("play-canvas"), ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (lastClickBox) {
+    ctx.strokeStyle = "#A3704C"; ctx.lineWidth = Math.max(3, canvas.width / 240);
+    ctx.strokeRect(lastClickBox[0], lastClickBox[1], lastClickBox[2] - lastClickBox[0], lastClickBox[3] - lastClickBox[1]);
+  }
+  if (!box) return;
+  ctx.setLineDash([8, 5]); ctx.strokeStyle = "#2D1E17"; ctx.lineWidth = Math.max(2, canvas.width / 300);
+  ctx.strokeRect(box[0], box[1], box[2] - box[0], box[3] - box[1]);
+  ctx.setLineDash([]);
+  ctx.font = `600 ${Math.max(13, canvas.width / 40)}px Inconsolata, monospace`;
+  ctx.fillStyle = "#2D1E17"; ctx.fillRect(box[0], Math.max(0, box[1] - 22), ctx.measureText(label).width + 10, 22);
+  ctx.fillStyle = "#FBF9F4"; ctx.fillText(label, box[0] + 5, Math.max(16, box[1] - 6));
+}
+$("play-canvas").addEventListener("mousemove", async (event) => {
+  if (!selectPlayer || selectPlayer.playing) return;
+  const dets = await hoverDetections();
+  const rect = $("play-canvas").getBoundingClientRect();
+  const x = (event.clientX - rect.left) / rect.width * $("play-canvas").width;
+  const y = (event.clientY - rect.top) / rect.height * $("play-canvas").height;
+  const hit = dets.find((d) => x >= d.box[0] && x <= d.box[2] && y >= d.box[1] && y <= d.box[3]);
+  drawHover(hit ? hit.box : null, hit ? `${hit.class_name} ${Math.round(hit.conf * 100)}%` : "");
+});
+$("play-canvas").addEventListener("mouseleave", () => drawHover(null));
+
+/* ---------------- presets ---------------- */
+const PRESETS = {
+  fast: { process_fps: 5, imgsz: 480, conf: 0.3, detector: "yolo11n", min_track_frames: 3 },
+  balanced: { process_fps: 10, imgsz: 640, conf: 0.25, detector: "yolo11n", min_track_frames: 5 },
+  accurate: { process_fps: 15, imgsz: 640, conf: 0.2, detector: "yolo11s", min_track_frames: 5 },
+};
+document.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", async () => {
+  const p = PRESETS[b.dataset.preset];
+  for (const [key, value] of Object.entries(p)) {
+    const el = $("cfg-" + key) || $("adv-" + key);
+    if (el) el.value = value;
+  }
+  await jsonPost("/api/config", p, "PUT");
+  toast("Preset applied: " + b.textContent);
+}));
+
+/* ---------------- compare wizard ---------------- */
+const CMP_ROLE = { detector: "detector", reid: "reid", tracker: "tracker", ocr: "ocr" };
+async function refreshComparePanel() {
+  if (!options.detector) { options = await api("/api/options"); }
+  const vary = $("cmp-vary").value;
+  const box = $("cmp-options");
+  box.innerHTML = "";
+  let values = [];
+  if (vary === "process_fps") values = [5, 10, 15, 25];
+  else values = (options[CMP_ROLE[vary]] || []).filter((m) => m.status === "ready").map((m) => m.name);
+  if (!values.length) values = (options[CMP_ROLE[vary]] || []).map((m) => m.name);
+  values.forEach((v, i) => {
+    const label = document.createElement("label");
+    label.className = "flex items-center gap-2 rounded-lg border border-line bg-white px-3 py-2 text-sm";
+    label.innerHTML = `<input type="checkbox" value="${v}" class="accent-caramel" ${i < 2 ? "checked" : ""}> ${v}`;
+    box.appendChild(label);
+  });
+  refreshRunVsRunSelects();
+}
+$("cmp-vary").addEventListener("change", refreshComparePanel);
+$("cmp-run").addEventListener("click", async () => {
+  const vary = $("cmp-vary").value;
+  const chosen = [...$("cmp-options").querySelectorAll("input:checked")].map((i) =>
+    vary === "process_fps" ? Number(i.value) : i.value);
+  if (chosen.length < 2) { toast("Tick at least two options to compare", "error"); return; }
+  $("cmp-run").disabled = true;
+  $("cmp-status").textContent = "Starting…";
+  try {
+    const job = await jsonPost("/api/compare-models", { vary_key: vary, options: chosen, base: collectConfig() });
+    pollComparison(job.name, vary);
+  } catch (e) { toast(e.message, "error"); $("cmp-run").disabled = false; }
+});
+function pollComparison(name, vary) {
+  const tick = async () => {
+    const state = await api("/api/comparisons/" + name);
+    if (state.status === "running") {
+      $("cmp-status").textContent = `Analising option ${state.done || 0} of ${state.total || "?"}…`;
+      setTimeout(tick, 2000);
+      return;
+    }
+    $("cmp-run").disabled = false;
+    $("cmp-status").textContent = "Done.";
+    renderComparison(state, vary);
+  };
+  tick();
+}
+function renderComparison(state, vary) {
+  const rows = state.results || [];
+  const box = $("cmp-results");
+  if (!rows.length) { box.innerHTML = '<p class="text-sm text-taupe">No results.</p>'; return; }
+  const byLabel = {};
+  rows.forEach((r) => { (byLabel[r.label] = byLabel[r.label] || []).push(r); });
+  const labels = Object.keys(byLabel);
+  const metric = (arr, key) => { const v = arr.map((r) => Number(r[key])).filter((n) => !isNaN(n) && r0(r, key)); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const r0 = (r, key) => r[key] !== "" && r[key] != null;
+  const table = labels.map((label) => {
+    const arr = byLabel[label];
+    const value = label.replace(vary + "=", "");
+    const failed = arr.some((r) => String(r.weights_note || "").startsWith("RUN FAILED"));
+    return { value, failed,
+      fps: metric(arr, "throughput_fps"), latency: metric(arr, "latency_mean_ms"),
+      ram: metric(arr, "peak_ram_mb"), ids: metric(arr, "global_ids") };
+  });
+  let html = `<div class="card overflow-auto p-0"><table class="w-full text-sm">
+    <thead class="bg-white text-left text-xs uppercase tracking-wide text-taupe"><tr>
+      <th class="p-2">${vary}</th><th class="p-2">Speed (frames/s)</th><th class="p-2">Time per frame (ms)</th>
+      <th class="p-2">Peak memory (MB)</th><th class="p-2">People & cars found</th><th class="p-2">Status</th></tr></thead><tbody>`;
+  table.forEach((t) => {
+    html += `<tr class="border-t border-line"><td class="p-2 font-semibold">${t.value}</td>
+      <td class="p-2">${fmt(t.fps)}</td><td class="p-2">${fmt(t.latency)}</td><td class="p-2">${fmt(t.ram, 0)}</td>
+      <td class="p-2">${t.ids ?? "–"}</td><td class="p-2">${t.failed ? '<span class="badge-warn">could not run</span>' : '<span class="badge-ok">ok</span>'}</td></tr>`;
+  });
+  html += "</tbody></table></div>";
+  const ok = table.filter((t) => !t.failed && t.fps);
+  if (ok.length >= 2) {
+    const fastest = ok.reduce((a, b) => (a.fps > b.fps ? a : b));
+    const most = ok.reduce((a, b) => ((a.ids ?? 0) >= (b.ids ?? 0) ? a : b));
+    html += `<p class="card mt-4 text-sm leading-relaxed">In plain words: <b>${fastest.value}</b> was the fastest
+      (${fmt(fastest.fps)} frames/s). <b>${most.value}</b> found the most people & cars (${most.ids ?? "–"}).
+      ${fastest.value === most.value ? "One option wins on both — a clear choice." : "Choose based on whether speed or thoroughness matters more for this footage."}</p>`;
+  }
+  html += `<div class="mt-3 flex gap-2"><button class="btn-ghost text-xs" id="cmp-dl">Download comparison (CSV-ready JSON)</button></div>`;
+  box.innerHTML = html;
+  $("cmp-dl").addEventListener("click", () =>
+    download(`comparison_${vary}.json`, URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: "application/json" }))));
+}
+async function refreshRunVsRunSelects() {
+  const runs = (await api("/api/runs")).filter((r) => r.status === "done").map((r) => r.id);
+  ["rr-a", "rr-b"].forEach((id, i) => {
+    const sel = $(id);
+    sel.innerHTML = runs.map((r) => `<option>${r}</option>`).join("");
+    if (runs[i]) sel.value = runs[i];
+  });
+}
+$("rr-run").addEventListener("click", async () => {
+  const a = await api("/api/runs/" + $("rr-a").value + "/replay");
+  const b = await api("/api/runs/" + $("rr-b").value + "/replay");
+  const rows = [["measure", a.run_id, b.run_id],
+    ["People & cars found", a.summary.global_ids, b.summary.global_ids],
+    ["Frames analysed", a.summary.frames_processed, b.summary.frames_processed],
+    ["Speed (frames/s)", fmt(a.summary.throughput_fps), fmt(b.summary.throughput_fps)],
+    ["Time per frame (ms)", fmt(a.summary.latency_ms.mean), fmt(b.summary.latency_ms.mean)],
+    ["Peak memory (MB)", fmt(a.summary.peak_ram_mb, 0), fmt(b.summary.peak_ram_mb, 0)],
+    ["Detector", a.config.detector, b.config.detector],
+    ["Person model", a.config.reid, b.config.reid],
+    ["Car model", a.config.vehicle_reid, b.config.vehicle_reid],
+    ["Plate reader", a.config.ocr, b.config.ocr]];
+  $("rr-results").innerHTML = `<div class="card overflow-auto p-0"><table class="w-full text-sm">
+    <tbody>${rows.map((r, i) => `<tr class="border-t border-line ${i === 0 ? 'bg-white text-xs uppercase text-taupe' : ''}">
+      <td class="p-2">${r[0]}</td><td class="p-2 font-semibold">${r[1]}</td><td class="p-2 font-semibold">${r[2]}</td></tr>`).join("")}</tbody></table></div>`;
 });
 
 /* ---------------- init ---------------- */

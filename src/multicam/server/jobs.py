@@ -151,6 +151,41 @@ class JobManager:
         threading.Thread(target=worker, daemon=True).start()
         return state
 
+    def start_model_compare(self, vary_key, options, base=None):
+        """Wizard-driven comparison: same footage, one component varied."""
+        import sys
+        import time as _time
+        sys.path.insert(0, str(PROJECT_ROOT))
+        import compare as compare_module
+        cameras = copy.deepcopy(self.workspace.cameras)
+        if not cameras:
+            raise ValueError("No cameras uploaded. Add videos first.")
+        if not options or len(options) < 2:
+            raise ValueError("Pick at least two options to compare.")
+        name = f"compare_{vary_key}_{_time.strftime('%H%M%S')}"
+        experiment = {"name": name, "base": base or {}, "vary": {vary_key: options}, "repeats": 1}
+        state = {"name": name, "status": "running", "done": 0, "total": len(options), "error": None}
+        with self.lock:
+            self.comparisons[name] = state
+
+        def progress(done, total):
+            with self.lock:
+                state["done"] = done
+                state["total"] = total
+
+        def worker():
+            try:
+                compare_module.run_comparison(experiment, cameras, progress=progress)
+                with self.lock:
+                    state["status"] = "done"
+            except Exception as error:
+                with self.lock:
+                    state["status"] = "error"
+                    state["error"] = str(error)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return state
+
     def get_comparison(self, name):
         """Live comparison status, or results read from disk when finished."""
         with self.lock:

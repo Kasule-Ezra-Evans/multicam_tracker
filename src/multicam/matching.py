@@ -197,16 +197,21 @@ class Gallery:
 
 
 def link_car(track, gallery, camera_id, now, mode="plate_then_appearance",
-             vehicle_threshold=0.3, margin_threshold=0.05):
+             vehicle_threshold=0.3, margin_threshold=0.05, plate_max_edits=1,
+             look_alikes=None):
     """Link one finished car track: plate first, appearance second, else new.
 
-    track: {"track_key", "plate" (confident text or None), "embedding" or None}
-    mode: plate | appearance | plate_then_appearance
+    Plate comparison is fuzzy (look-alike aware) so S/5 or 0/O reads of the same
+    plate still match. track: {"track_key", "plate", "embedding"}.
     Returns result dict with matched_by in ('plate', 'appearance', 'new').
     """
+    from .plates import plates_match
     gallery.expire(now)
     plate = track.get("plate")
     embedding = track.get("embedding")
+
+    def same_plate(a, b):
+        return plates_match(a, b, max_edits=plate_max_edits, look_alikes=look_alikes)
 
     def finish(gid, matched_by, distance=None, margin=None):
         identity = gallery.identities[gid]
@@ -224,14 +229,14 @@ def link_car(track, gallery, camera_id, now, mode="plate_then_appearance",
     # Step 1: confident plate matches a stored plate.
     if mode in ("plate", "plate_then_appearance") and plate:
         for gid, identity in gallery.identities.items():
-            if identity.plate and identity.plate == plate:
+            if identity.plate and same_plate(identity.plate, plate):
                 return finish(gid, "plate")
 
     # Step 2: appearance, unless mode is 'plate' or there is no embedding.
     if mode != "plate" and embedding is not None:
         def plate_compatible(identity):
-            # Two different confident plates mean two different cars.
-            return not (plate and identity.plate and identity.plate != plate)
+            # Two confidently-different plates mean two different cars.
+            return not (plate and identity.plate and not same_plate(plate, identity.plate))
 
         scored = gallery.candidates(embedding, camera_id, extra_filter=plate_compatible)
         if scored:
