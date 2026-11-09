@@ -937,8 +937,11 @@ function renderComparison(state, vary) {
   const byLabel = {};
   rows.forEach((r) => { (byLabel[r.label] = byLabel[r.label] || []).push(r); });
   const labels = Object.keys(byLabel);
-  const metric = (arr, key) => { const v = arr.map((r) => Number(r[key])).filter((n) => !isNaN(n) && r0(r, key)); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   const r0 = (r, key) => r[key] !== "" && r[key] != null;
+  const metric = (arr, key) => {
+    const vals = arr.filter((r) => r0(r, key)).map((r) => Number(r[key])).filter((n) => !isNaN(n));
+    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  };
   const table = labels.map((label) => {
     const arr = byLabel[label];
     const value = label.replace(vary + "=", "");

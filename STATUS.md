@@ -35,3 +35,26 @@ run on this machine (Windows, Python 3.11, CPU, ONNX Runtime backend).
 Smart App Control is enforced and blocks PyTorch's unsigned DLL. The user chose
 to keep it on, so the runtime is ONNX-only. Training/export scripts require a
 torch machine (Colab/Kaggle) and were not executed here.
+
+## Branch: ui-redesign (coffee-shop Tailwind UI)
+
+Wizard flow (Upload / Select / Models / Analyse / Results), Tailwind compiled
+offline, Inconsolata vendored, hover tooltips, friendly model statuses with
+one-click download, hybrid smooth playback (native video when decodable,
+frame-stepping otherwise), post-analysis charts with PNG/CSV/JSON download.
+Verified in browser on real 5-camera footage.
+
+## Branch: analysis-ux (comprehension + comparison)
+
+- Identity thumbnails + plain-language "story" sentence per person/car, with
+  camera names and a "your click" badge for seeded targets.
+- "Worth a human check" panel listing uncertain matches and low-confidence plates.
+- "Recipe" card stating exactly which models/settings produced a run.
+- Compare step: wizard varies ONE component over the same footage, runs each,
+  and shows a side-by-side table plus a plain-words recommendation; plus
+  run-vs-run comparison of any two finished analyses.
+- Quick presets (Fast preview / Balanced / Most accurate).
+- Hover preview in Select step shows the box a click would choose.
+- Fuzzy look-alike-aware plate linking; downscaled preview frames for faster replay.
+- Verified: 37 tests pass; story cards/thumbs/needs-review/recipe render; compare
+  wizard starts and reports progress; run-vs-run renders.

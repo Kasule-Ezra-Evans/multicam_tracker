@@ -164,6 +164,26 @@ FPS/latency/CPU/RAM/active-tracks/gallery graphs sharing the timeline; stacked
 stage-time bar; summary table. Frames are decoded server-side so **any codec**
 works, not just browser-playable H.264.
 
+## Understanding & comparing results
+
+The Results step is written for non-specialists:
+
+- **Story cards**: one card per person/car with a photo crop and a plain sentence
+  ("Person #3 was seen in Front door and Car park from 4.2s to 18.0s, matched by
+  how they look. This is one of the people you clicked.").
+- **Worth a human check**: uncertain cross-camera matches and low-confidence
+  plate reads are listed so a person can verify them.
+- **Recipe card**: exactly which models and settings produced the run.
+- **Charts**: CPU, memory, per-frame time, objects on screen and "where the time
+  went", each downloadable as PNG; plus report CSV and summary JSON downloads.
+
+The **Compare** step answers "which model is better for my footage?": pick one
+component (detector / person recognition / tracker / plate reader / frame rate),
+tick 2+ options, and the app re-analyses the same videos once per option, then
+shows a side-by-side table and a plain-words recommendation. You can also compare
+any two finished analyses directly. Quick presets (Fast preview / Balanced /
+Most accurate) set sensible combinations in one click.
+
 ## Ground truth and evaluation
 
 Optional. Formats (examples in `ground_truth/`):

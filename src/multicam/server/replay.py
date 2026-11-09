@@ -20,8 +20,9 @@ def _read_json(path):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
-def _build_stories(identities, run_id):
+def _build_stories(identities, run_id, cameras=None):
     """One plain-language sentence per global ID so results read like a report."""
+    names = {c["id"]: c["name"] for c in (cameras or [])}
     grouped = {}
     for row in identities:
         entry = grouped.setdefault(row["global_id"], {
@@ -44,7 +45,7 @@ def _build_stories(identities, run_id):
     how = {"plate": "its number plate", "appearance": "how it looks", "new": "first sighting"}
     stories = []
     for entry in grouped.values():
-        cams = ", ".join(entry["cameras"]) or "?"
+        cams = ", ".join(names.get(c, c) for c in entry["cameras"]) or "?"
         sentence = f"{entry['cls'].capitalize()} #{entry['id']} was seen in {cams} from {entry['first']:.1f}s to {entry['last']:.1f}s."
         if len(entry["cameras"]) > 1:
             sentence += f" Matched across cameras by {' and '.join(how.get(b, b) for b in entry['by'])}."
@@ -84,7 +85,7 @@ def load_replay(run_dir, run_id):
         "models": manifest.get("models", []),
         "tracks": tracks,
         "identities": identities,
-        "stories": _build_stories(identities, run_id),
+        "stories": _build_stories(identities, run_id, cameras),
         "plates": _read_csv(run_dir / "plates.csv"),
         "frames": _read_csv(run_dir / "frames.csv"),
         "system": _read_csv(run_dir / "system.csv"),
