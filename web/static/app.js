@@ -561,14 +561,16 @@ function drawOverlays() {
     current.forEach((row) => {
       if (filter && !filter.has(Number(row.id))) return;
       const [x1, y1, x2, y2] = row.box, color = idColor(row.id);
+      const bw = (x2 - x1) * sx, bh = (y2 - y1) * sy;
       ctx.strokeStyle = color; ctx.lineWidth = lw;
-      ctx.strokeRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
+      ctx.strokeRect(x1 * sx, y1 * sy, bw, bh);
+      if (bh < 36) return;  // skip labels on tiny distant boxes to reduce clutter
       const plate = plateFor(row.key);
       const label = `#${row.id}` + (plate ? " " + plate : "");
-      ctx.font = `600 ${Math.max(14, canvas.width / 34)}px Inconsolata, monospace`;
-      const w = ctx.measureText(label).width + 10;
-      ctx.fillStyle = color; ctx.fillRect(x1 * sx, Math.max(0, y1 * sy - 24), w, 24);
-      ctx.fillStyle = "#fff"; ctx.fillText(label, x1 * sx + 5, Math.max(17, y1 * sy - 6));
+      ctx.font = `600 ${Math.max(12, canvas.width / 44)}px Inconsolata, monospace`;
+      const w = ctx.measureText(label).width + 8;
+      ctx.globalAlpha = 0.9; ctx.fillStyle = color; ctx.fillRect(x1 * sx, Math.max(0, y1 * sy - 20), w, 20); ctx.globalAlpha = 1;
+      ctx.fillStyle = "#fff"; ctx.fillText(label, x1 * sx + 4, Math.max(15, y1 * sy - 5));
     });
   });
 }

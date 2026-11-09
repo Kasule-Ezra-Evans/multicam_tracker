@@ -28,7 +28,7 @@ crop_selection: sharpness_size_straightness  # first | all | sharpness | sharpne
 crop_score_weights: {sharpness: 1.0, size: 1.0, straightness: 1.0}
 
 match_threshold: 0.4       # person cosine distance, placeholder until tuned
-vehicle_match_threshold: 0.3
+vehicle_match_threshold: 0.2   # stricter: similar cars merge easily; tune with evaluate.py sweep
 margin_threshold: 0.05     # below this margin to second-best -> uncertain
 embeddings_per_id: 5
 gallery_ttl_seconds: 1800
