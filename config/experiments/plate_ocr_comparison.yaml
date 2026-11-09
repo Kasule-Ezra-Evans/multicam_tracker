@@ -1,0 +1,7 @@
+name: plate_ocr_comparison
+cameras: config/cameras.yaml
+base: {detector: yolo11n, tracker: bytetrack, process_fps: 10, reid: auto,
+       plate_detector: plate_yolov8n}
+vary:
+  ocr: [crnn, paddleocr, seg_cnn]
+repeats: 1

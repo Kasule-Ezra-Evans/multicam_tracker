@@ -1,0 +1,18 @@
+# Data and outputs (not part of the code deliverable)
+data/
+runs/
+comparisons/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Model weight binaries (large; download via manage_models.py)
+models/*.onnx
+models/detectors/
+models/reid/
+models/plates/
+models/ocr/
+
+# Local environments
+.venv/
+venv/

@@ -1,0 +1,6 @@
+name: input_size_sweep
+cameras: config/cameras.yaml
+base: {detector: yolo11n, tracker: bytetrack, process_fps: 10, reid: auto}
+vary:
+  imgsz: [640, 480, 320]
+repeats: 2

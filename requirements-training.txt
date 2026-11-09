@@ -1,0 +1,9 @@
+# OPTIONAL: only for the training / export scripts (train_reid.py,
+# train_crnn.py, train_char_cnn.py, train_plate_detector.py) and for exporting
+# new YOLO / OSNet weights to ONNX. NOT needed to run the app.
+# On machines where Smart App Control blocks PyTorch's DLL, run these on a
+# different machine or a free GPU (Colab / Kaggle), then add the ONNX weights
+# with manage_models.py add.
+torch
+torchvision
+ultralytics

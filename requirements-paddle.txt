@@ -1,0 +1,6 @@
+# OPTIONAL: full PaddlePaddle + PaddleOCR backend (not required).
+# The default OCR already runs PP-OCR mobile models via rapidocr-onnxruntime
+# (in requirements.txt) on ONNX Runtime, with no PaddlePaddle install.
+# Install this only if you want the native PaddleOCR engine instead.
+paddlepaddle
+paddleocr

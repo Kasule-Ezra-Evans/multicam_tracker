@@ -1,0 +1,9 @@
+name: vehicle_osnet_variants
+cameras: config/cameras.yaml
+base: {detector: yolo11n, tracker: bytetrack, process_fps: 10, reid: auto,
+       car_linking: appearance, plate_detector: plate_yolov8n}
+vary:
+  vehicle_reid: [osnet_x1_0_vehicle, osnet_x0_75_vehicle, osnet_x0_5_vehicle,
+                 osnet_x0_25_vehicle, osnet_ibn_x1_0_vehicle, osnet_ain_x1_0_vehicle,
+                 osnet_ain_x0_75_vehicle, osnet_ain_x0_5_vehicle, osnet_ain_x0_25_vehicle]
+repeats: 1

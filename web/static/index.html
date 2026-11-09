@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Multi-Camera Tracker</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Multi-Camera Tracker</h1>
+      <div class="sub">Click a person or car in a paused video to track it across cameras. Runs locally.</div>
+    </div>
+    <nav id="nav">
+      <button data-tab="cameras" class="active">1. Cameras</button>
+      <button data-tab="targets">2. Select Targets</button>
+      <button data-tab="run">3. Tune &amp; Run</button>
+      <button data-tab="replay">4. Replay</button>
+      <button data-tab="models">5. Models</button>
+      <button data-tab="compare">6. Compare</button>
+    </nav>
+  </header>
+  <main>
+    <!-- CAMERAS -->
+    <section class="tab active" id="tab-cameras">
+      <h2>Upload camera videos</h2>
+      <p class="hint">Upload one recorded video per camera. Everything stays on this machine. After uploading,
+        go to <b>Select Targets</b>, pause a video and click the people or cars you want to track.</p>
+      <div class="panel">
+        <div class="row">
+          <div style="flex:1;min-width:240px">
+            <label>Video file (mp4, avi, mov...)</label>
+            <input type="file" id="video-file" accept="video/*">
+          </div>
+          <div style="width:200px">
+            <label>Camera name (optional)</label>
+            <input type="text" id="camera-name" placeholder="e.g. Entrance">
+          </div>
+          <button class="btn" id="upload-btn">Upload</button>
+        </div>
+      </div>
+      <div class="grid cameras" id="camera-list"></div>
+    </section>
+
+    <!-- TARGETS -->
+    <section class="tab" id="tab-targets">
+      <h2>Select people and cars to track</h2>
+      <p class="hint">Choose a camera, play the video and <b>pause</b> on a clear frame. Pick <b>Person</b> or <b>Car</b>
+        mode, then click directly on the object. A target is created from its appearance (and licence plate for cars)
+        and keeps the same global ID across all cameras. Click several objects to track them all.</p>
+      <div class="panel">
+        <div class="row">
+          <div style="width:240px">
+            <label>Camera</label>
+            <select id="target-camera"></select>
+          </div>
+          <div>
+            <label>Mode</label>
+            <div class="mode-toggle" id="mode-toggle">
+              <button data-kind="person" class="active">Person</button>
+              <button data-kind="car">Car</button>
+            </div>
+          </div>
+          <div class="spacer"></div>
+          <span class="muted" id="click-status"></span>
+        </div>
+      </div>
+      <div class="grid cols2">
+        <div>
+          <div class="video-wrap" id="select-video-wrap">
+            <img id="select-img" alt="" style="width:100%;display:block;background:#000;min-height:200px">
+            <canvas id="select-canvas"></canvas>
+          </div>
+          <div class="controls">
+            <button class="btn secondary small" id="sel-play">Play</button>
+            <button class="btn secondary small" id="sel-pause">Pause</button>
+            <input type="range" id="sel-seek" min="0" max="1000" value="0" style="flex:1;min-width:160px">
+            <span class="time mono" id="sel-time">0.00s</span>
+          </div>
+        </div>
+        <div>
+          <h2 style="font-size:14px">Clicked targets <span class="muted" id="target-count">(0)</span></h2>
+          <div id="target-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RUN -->
+    <section class="tab" id="tab-run">
+      <h2>Tune settings and run</h2>
+      <p class="hint">Every component is selectable. Options show their weight status; missing weights can be downloaded
+        on the Models tab. Settings are saved and used for the next run.</p>
+      <div class="grid cols2">
+        <div class="panel">
+          <h2 style="font-size:14px">Models</h2>
+          <div class="grid cols2" id="model-selects"></div>
+        </div>
+        <div class="panel">
+          <h2 style="font-size:14px">Processing</h2>
+          <div class="grid cols2" id="numeric-fields"></div>
+          <div class="field">
+            <label>Car linking</label>
+            <select id="cfg-car_linking"></select>
+          </div>
+          <div class="field">
+            <label>Crop selection</label>
+            <select id="cfg-crop_selection"></select>
+          </div>
+        </div>
+      </div>
+      <div class="panel">
+        <details>
+          <summary>Preprocessing (all off by default)</summary>
+          <div class="grid cols3" id="preprocess-fields" style="margin-top:10px"></div>
+        </details>
+        <div class="row">
+          <button class="btn secondary" id="save-config">Save settings</button>
+          <div style="width:220px"><label>Run name (optional)</label><input type="text" id="run-name" placeholder="auto"></div>
+          <button class="btn green" id="start-run">Start tracking run</button>
+          <span class="muted" id="run-hint"></span>
+        </div>
+      </div>
+      <div class="panel">
+        <h2 style="font-size:14px">Runs</h2>
+        <table id="runs-table"><thead><tr>
+          <th>Name</th><th>Status</th><th>Progress</th><th>Frames</th><th>IDs</th><th></th>
+        </tr></thead><tbody></tbody></table>
+      </div>
+    </section>
+
+    <!-- REPLAY -->
+    <section class="tab" id="tab-replay">
+      <h2>Replay viewer</h2>
+      <p class="hint">Boxes are coloured by global ID — the same colour in different cameras is the same identity.
+        Only global IDs are shown (plus plate text for cars). The viewer reads logs only; it runs no models.</p>
+      <div class="panel">
+        <div class="row">
+          <div style="width:280px"><label>Run</label><select id="replay-run"></select></div>
+          <button class="btn secondary" id="replay-load">Load</button>
+          <div class="spacer"></div>
+          <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="trails-toggle"> Show trails</label>
+          <div style="width:120px"><label>Trail length (s)</label><input type="number" id="trail-length" value="3" min="1" max="30"></div>
+          <div style="width:180px"><label>Only IDs (comma separated)</label><input type="text" id="id-filter" placeholder="e.g. 1, 1000000"></div>
+        </div>
+      </div>
+      <div id="replay-content" style="display:none">
+        <div class="replay-grid" id="replay-videos"></div>
+        <div class="panel">
+          <div class="controls">
+            <button class="btn secondary small" id="rp-play">Play</button>
+            <button class="btn secondary small" id="rp-pause">Pause</button>
+            <input type="range" id="rp-seek" min="0" max="1000" value="0" style="flex:1;min-width:200px">
+            <span class="time mono" id="rp-time">0.00s</span>
+            <label style="margin:0;display:flex;align-items:center;gap:6px">Speed
+              <select id="rp-speed" style="width:80px"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>
+            </label>
+          </div>
+        </div>
+        <div class="grid cols2">
+          <div class="panel"><h2 style="font-size:14px">Identities</h2>
+            <div style="max-height:340px;overflow:auto"><table id="identity-table"><thead><tr>
+              <th>ID</th><th>Class</th><th>Cameras</th><th>First</th><th>Last</th><th>Matched by</th><th>Dist</th><th>Uncertain</th><th>Plate</th>
+            </tr></thead><tbody></tbody></table></div>
+          </div>
+          <div class="panel"><h2 style="font-size:14px">Summary</h2><table id="summary-table"></table></div>
+        </div>
+        <div class="panel">
+          <h2 style="font-size:14px">Graphs (shared timeline)</h2>
+          <div class="grid cols3" id="charts"></div>
+          <div class="chart-box" style="margin-top:12px"><h3>Time per stage (mean ms)</h3><canvas id="stage-chart" style="height:160px"></canvas></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODELS -->
+    <section class="tab" id="tab-models">
+      <h2>Model manager</h2>
+      <p class="hint">Status reflects the actual weights on disk. <b>ready</b> = usable; <b>weights_missing</b> = download or add;
+        <b>needs_training</b> = ImageNet-only backbone, train it first. The app runs entirely on ONNX Runtime (no PyTorch).</p>
+      <div class="panel row">
+        <button class="btn secondary" id="verify-models">Verify all models</button>
+        <button class="btn secondary" id="download-all">Download available</button>
+        <span class="muted" id="models-status"></span>
+      </div>
+      <div class="panel">
+        <h2 style="font-size:14px">Add a model</h2>
+        <div class="grid cols3">
+          <div class="field"><label>Type</label><select id="add-type">
+            <option>detector</option><option>reid</option><option>plate_detector</option><option>ocr</option></select></div>
+          <div class="field"><label>Name</label><input type="text" id="add-name" placeholder="my_model"></div>
+          <div class="field"><label>Domain (Re-ID)</label><select id="add-domain"><option>person</option><option>vehicle</option></select></div>
+          <div class="field"><label>Architecture</label><input type="text" id="add-arch" placeholder="osnet_x0_5"></div>
+          <div class="field"><label>Trained on</label><input type="text" id="add-trained" placeholder="MSMT17 / VeRi-776 / COCO"></div>
+          <div class="field"><label>Weights file (.onnx)</label><input type="file" id="add-weights"></div>
+        </div>
+        <button class="btn" id="add-model-btn">Add model</button>
+      </div>
+      <div id="models-list"></div>
+    </section>
+
+    <!-- COMPARE -->
+    <section class="tab" id="tab-compare">
+      <h2>Compare configurations</h2>
+      <p class="hint">Run several model configurations on the same uploaded videos and compare accuracy versus cost.
+        Runs execute one at a time in benchmark mode.</p>
+      <div class="panel row">
+        <div style="width:300px"><label>Experiment</label><select id="experiment-select"></select></div>
+        <button class="btn green" id="start-compare">Run comparison</button>
+        <span class="muted" id="compare-status"></span>
+      </div>
+      <div class="panel"><h2 style="font-size:14px">Results</h2><div id="compare-results"></div></div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

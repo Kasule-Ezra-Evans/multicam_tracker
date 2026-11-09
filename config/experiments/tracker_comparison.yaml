@@ -1,0 +1,6 @@
+name: tracker_comparison
+cameras: config/cameras.yaml
+base: {detector: yolo11n, process_fps: 10, reid: auto}
+vary:
+  tracker: [bytetrack, ocsort]
+repeats: 2

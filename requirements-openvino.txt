@@ -1,0 +1,5 @@
+# OPTIONAL: OpenVINO / ONNX extras, needed only to convert and run the
+# Open Model Zoo vehicle-reid-0001 model (registry: vehicle_reid_0001).
+# The toolkit runs without these; that option shows as weights_missing.
+openvino
+openvino-dev

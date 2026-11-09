@@ -1,0 +1,6 @@
+name: reid_baselines
+cameras: config/cameras.yaml
+base: {detector: yolo11n, tracker: bytetrack, process_fps: 10}
+vary:
+  reid: [mobilenetv2, shufflenetv2, lightmbn, resnet18, osnet_x0_25]
+repeats: 3

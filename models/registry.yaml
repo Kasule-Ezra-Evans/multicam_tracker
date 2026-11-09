@@ -1,0 +1,580 @@
+models:
+  yolo11n:
+    name: yolo11n
+    type: detector
+    architecture: yolo11n
+    backend: onnx
+    weights: models/detectors/yolo11n.onnx
+    url: https://huggingface.co/unileon-robotics/YOLO11-ONNX
+    download_url: https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/dynamic/yolo11n.onnx
+    trained_on: COCO
+    licence: AGPL-3.0 (Ultralytics); ONNX export by unileon-robotics
+    status: ready
+    params: 2616274
+    notes: Dynamic-input ONNX export. Main comparison model.
+    sha256: b1a053916c9d667d05a53bfb43764a0aabb11dee20795af75b8ce408760685d3
+    size_mb: 11.29
+  yolo11s:
+    name: yolo11s
+    type: detector
+    architecture: yolo11s
+    backend: onnx
+    weights: models/detectors/yolo11s.onnx
+    url: https://huggingface.co/unileon-robotics/YOLO11-ONNX
+    download_url: https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/dynamic/yolo11s.onnx
+    trained_on: COCO
+    licence: AGPL-3.0 (Ultralytics); ONNX export by unileon-robotics
+    status: ready
+    params: 9443787
+    notes: Dynamic-input ONNX export. Main comparison model.
+    sha256: f750b6dbdfb7346ce2f109246c9d1950d030904daab3d49bf2942d4772ce69df
+    size_mb: 38.17
+  yolov8n:
+    name: yolov8n
+    type: detector
+    architecture: yolov8n
+    backend: onnx
+    weights: models/detectors/yolov8n.onnx
+    url: https://github.com/ultralytics/ultralytics
+    trained_on: COCO
+    licence: AGPL-3.0 (Ultralytics)
+    status: weights_missing
+    params: null
+    notes: No COCO ONNX obtained. On a torch machine run `yolo export model=yolov8n.pt
+      format=onnx dynamic=True`, then `manage_models.py add --type detector --name
+      yolov8n --weights <file>`.
+  yolov8s:
+    name: yolov8s
+    type: detector
+    architecture: yolov8s
+    backend: onnx
+    weights: models/detectors/yolov8s.onnx
+    url: https://github.com/ultralytics/ultralytics
+    trained_on: COCO
+    licence: AGPL-3.0 (Ultralytics)
+    status: weights_missing
+    params: null
+    notes: Export with ultralytics on a torch machine, then add.
+  yolov8m:
+    name: yolov8m
+    type: detector
+    architecture: yolov8m
+    backend: onnx
+    weights: null
+    trained_on: COCO
+    licence: AGPL-3.0
+    status: weights_missing
+    params: null
+    notes: Heavy, not for ordinary computers. Export+add.
+  yolov8l:
+    name: yolov8l
+    type: detector
+    architecture: yolov8l
+    backend: onnx
+    weights: null
+    trained_on: COCO
+    licence: AGPL-3.0
+    status: weights_missing
+    params: null
+    notes: Heavy, not for ordinary computers. Export+add.
+  yolov8x:
+    name: yolov8x
+    type: detector
+    architecture: yolov8x
+    backend: onnx
+    weights: null
+    trained_on: COCO
+    licence: AGPL-3.0
+    status: weights_missing
+    params: null
+    notes: Heavy, not for ordinary computers. Export+add.
+  yolo11m:
+    name: yolo11m
+    type: detector
+    architecture: yolo11m
+    backend: onnx
+    weights: null
+    trained_on: COCO
+    licence: AGPL-3.0
+    status: weights_missing
+    params: null
+    notes: Heavy. Available from unileon-robotics/YOLO11-ONNX; download+add.
+  yolo11l:
+    name: yolo11l
+    type: detector
+    architecture: yolo11l
+    backend: onnx
+    weights: null
+    trained_on: COCO
+    licence: AGPL-3.0
+    status: weights_missing
+    params: null
+    notes: Heavy. Download+add.
+  yolo11x:
+    name: yolo11x
+    type: detector
+    architecture: yolo11x
+    backend: onnx
+    weights: null
+    trained_on: COCO
+    licence: AGPL-3.0
+    status: weights_missing
+    params: null
+    notes: Heavy. Download+add.
+  bytetrack:
+    name: bytetrack
+    type: tracker
+    architecture: bytetrack
+    backend: builtin
+    weights: null
+    trained_on: none (motion only)
+    licence: MIT
+    status: ready
+    params: 0
+    notes: Pure NumPy/SciPy implementation.
+  ocsort:
+    name: ocsort
+    type: tracker
+    architecture: ocsort
+    backend: builtin
+    weights: null
+    trained_on: none (motion only)
+    licence: MIT
+    status: ready
+    params: 0
+    notes: OC-SORT-style with observation-centric recovery and momentum.
+  osnet_x0_25:
+    name: osnet_x0_25
+    type: reid
+    domain: person
+    architecture: osnet_x0_25
+    backend: onnx
+    weights: models/reid/osnet_x0_25_msmt17.onnx
+    url: https://huggingface.co/anriha/osnet_x0_25_msmt17
+    download_url: https://huggingface.co/anriha/osnet_x0_25_msmt17/resolve/main/osnet_x0_25_msmt17.onnx
+    trained_on: MSMT17
+    licence: MIT (OSNet); ONNX export by anriha
+    status: ready
+    params: 208393
+    notes: Real Re-ID weights (MSMT17). Fixed batch 16, input 256x128, 512-d embedding.
+      Default person model.
+    sha256: e78604f4ccda49b8f41cd0f8f7303800ce75d2361895ebb0729513c1bf53d277
+    size_mb: 0.91
+  histogram_person:
+    name: histogram_person
+    type: reid
+    domain: person
+    architecture: hsv_histogram
+    backend: histogram
+    weights: null
+    trained_on: none (classical descriptor)
+    licence: MIT
+    status: ready
+    params: 0
+    notes: No-weights classical baseline. NOT a learned Re-ID model; for exercising
+      the pipeline only.
+  osnet_x1_0:
+    name: osnet_x1_0
+    type: reid
+    domain: person
+    architecture: osnet_x1_0
+    backend: onnx
+    weights: null
+    trained_on: MSMT17 (if obtained)
+    licence: MIT
+    status: weights_missing
+    params: null
+    notes: Export an OSNet Re-ID model to ONNX on a torch machine, then add.
+  osnet_x0_75:
+    name: osnet_x0_75
+    type: reid
+    domain: person
+    architecture: osnet_x0_75
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: weights_missing
+    params: null
+    notes: Export+add.
+  osnet_x0_5:
+    name: osnet_x0_5
+    type: reid
+    domain: person
+    architecture: osnet_x0_5
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: weights_missing
+    params: null
+    notes: Export+add.
+  osnet_ibn_x1_0:
+    name: osnet_ibn_x1_0
+    type: reid
+    domain: person
+    architecture: osnet_ibn_x1_0
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: weights_missing
+    params: null
+    notes: Export+add.
+  osnet_ain_x1_0:
+    name: osnet_ain_x1_0
+    type: reid
+    domain: person
+    architecture: osnet_ain_x1_0
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: weights_missing
+    params: null
+    notes: Export+add.
+  osnet_ain_x0_75:
+    name: osnet_ain_x0_75
+    type: reid
+    domain: person
+    architecture: osnet_ain_x0_75
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: weights_missing
+    params: null
+    notes: Export+add.
+  osnet_ain_x0_5:
+    name: osnet_ain_x0_5
+    type: reid
+    domain: person
+    architecture: osnet_ain_x0_5
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: weights_missing
+    params: null
+    notes: Export+add.
+  osnet_ain_x0_25:
+    name: osnet_ain_x0_25
+    type: reid
+    domain: person
+    architecture: osnet_ain_x0_25
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: weights_missing
+    params: null
+    notes: Export+add.
+  lightmbn:
+    name: lightmbn
+    type: reid
+    domain: person
+    architecture: lightmbn
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: check LightMBN repo
+    status: weights_missing
+    params: null
+    notes: Obtain from LightMBN repo / BoxMOT zoo, export to ONNX, add.
+  mobilenetv2:
+    name: mobilenetv2
+    type: reid
+    domain: person
+    architecture: mobilenetv2
+    backend: onnx
+    weights: null
+    trained_on: ImageNet only
+    licence: BSD
+    status: weights_missing
+    params: null
+    notes: ImageNet backbone is NOT a Re-ID model. Train with train_reid.py --domain
+      person, export to ONNX, add.
+  shufflenetv2:
+    name: shufflenetv2
+    type: reid
+    domain: person
+    architecture: shufflenetv2
+    backend: onnx
+    weights: null
+    trained_on: ImageNet only
+    licence: BSD
+    status: weights_missing
+    params: null
+    notes: Train with train_reid.py, export, add.
+  resnet18:
+    name: resnet18
+    type: reid
+    domain: person
+    architecture: resnet18
+    backend: onnx
+    weights: null
+    trained_on: ImageNet only
+    licence: BSD
+    status: weights_missing
+    params: null
+    notes: Train with train_reid.py, export, add.
+  osnet_x0_25_vehicle:
+    name: osnet_x0_25_vehicle
+    type: reid
+    domain: vehicle
+    architecture: osnet_x0_25
+    backend: onnx
+    weights: models/reid/osnet_x0_25_msmt17.onnx
+    url: https://huggingface.co/anriha/osnet_x0_25_msmt17
+    download_url: https://huggingface.co/anriha/osnet_x0_25_msmt17/resolve/main/osnet_x0_25_msmt17.onnx
+    trained_on: MSMT17 (person) - cross-domain baseline for vehicles
+    licence: MIT
+    status: ready
+    params: 208393
+    notes: Person-trained OSNet reused as a vehicle-appearance baseline. Cross-domain,
+      NOT vehicle-Re-ID-trained; flagged in every table. Plate text remains the primary
+      car evidence.
+    sha256: e78604f4ccda49b8f41cd0f8f7303800ce75d2361895ebb0729513c1bf53d277
+    size_mb: 0.91
+  histogram_vehicle:
+    name: histogram_vehicle
+    type: reid
+    domain: vehicle
+    architecture: hsv_histogram
+    backend: histogram
+    weights: null
+    trained_on: none (classical descriptor)
+    licence: MIT
+    status: ready
+    params: 0
+    notes: No-weights classical baseline for vehicles.
+  vehicle_reid_0001:
+    name: vehicle_reid_0001
+    type: reid
+    domain: vehicle
+    architecture: osnet
+    backend: onnx
+    weights: null
+    trained_on: VeRi (OpenVINO zoo)
+    licence: Apache-2.0
+    status: weights_missing
+    params: null
+    notes: OpenVINO Open Model Zoo vehicle-reid-0001 (208x208, 512-d). Convert to
+      ONNX and add; needs requirements-openvino.txt.
+  clip_vehicleid:
+    name: clip_vehicleid
+    type: reid
+    domain: vehicle
+    architecture: clip
+    backend: onnx
+    weights: null
+    trained_on: VehicleID
+    licence: check BoxMOT
+    status: weights_missing
+    params: null
+    notes: Heavy, not for ordinary computers. Accuracy reference only.
+  mobilenetv2_vehicle:
+    name: mobilenetv2_vehicle
+    type: reid
+    domain: vehicle
+    architecture: mobilenetv2
+    backend: onnx
+    weights: null
+    trained_on: ImageNet only
+    licence: BSD
+    status: weights_missing
+    params: null
+    notes: Train with train_reid.py --domain vehicle (VeRi-776), export, add.
+  shufflenetv2_vehicle:
+    name: shufflenetv2_vehicle
+    type: reid
+    domain: vehicle
+    architecture: shufflenetv2
+    backend: onnx
+    weights: null
+    trained_on: ImageNet only
+    licence: BSD
+    status: weights_missing
+    params: null
+    notes: Train --domain vehicle, export, add.
+  resnet18_vehicle:
+    name: resnet18_vehicle
+    type: reid
+    domain: vehicle
+    architecture: resnet18
+    backend: onnx
+    weights: null
+    trained_on: ImageNet only
+    licence: BSD
+    status: weights_missing
+    params: null
+    notes: Train --domain vehicle, export, add.
+  osnet_x0_5_vehicle:
+    name: osnet_x0_5_vehicle
+    type: reid
+    domain: vehicle
+    architecture: osnet_x0_5
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: weights_missing
+    params: null
+    notes: Train --domain vehicle, export, add.
+  plate_yolov8n:
+    name: plate_yolov8n
+    type: plate_detector
+    architecture: yolov8n
+    backend: onnx
+    weights: models/plates/plate_yolov8n.onnx
+    url: https://huggingface.co/ml-debi/yolov8-license-plate-detection
+    download_url: https://huggingface.co/ml-debi/yolov8-license-plate-detection/resolve/main/best.onnx
+    trained_on: licence plates (single class)
+    licence: check repo (ml-debi/yolov8-license-plate-detection)
+    status: ready
+    params: 3005843
+    notes: YOLOv8n fine-tuned on plates. Default plate detector.
+    sha256: 85d236280a1301ad98907947d284951dd2b20c23a6786ff50f7e6a8ec515bd50
+    size_mb: 12.24
+  plate_yolo11n:
+    name: plate_yolo11n
+    type: plate_detector
+    architecture: yolo11n
+    backend: onnx
+    weights: null
+    trained_on: plates
+    licence: AGPL-3.0
+    status: weights_missing
+    params: null
+    notes: Train with train_plate_detector.py (default yolo11n), export to ONNX, add.
+  plate_yolo11s:
+    name: plate_yolo11s
+    type: plate_detector
+    architecture: yolo11s
+    backend: onnx
+    weights: null
+    trained_on: plates
+    licence: AGPL-3.0
+    status: weights_missing
+    params: null
+    notes: Train with train_plate_detector.py, export, add.
+  paddleocr:
+    name: paddleocr
+    type: ocr
+    engine: paddleocr
+    backend: rapidocr_onnx
+    weights: null
+    trained_on: PP-OCR (general text)
+    licence: Apache-2.0
+    status: ready
+    params: null
+    notes: PP-OCR mobile models via RapidOCR / ONNX Runtime. General OCR, not plate-specialised;
+      accuracy on plates is limited. Default OCR.
+  seg_cnn:
+    name: seg_cnn
+    type: ocr
+    engine: seg_cnn
+    backend: builtin
+    weights: null
+    trained_on: none (classical template matching)
+    licence: MIT
+    status: ready
+    params: 0
+    notes: Classical segmentation + font-template matching. Weak baseline; logs segments
+      found vs expected.
+  crnn:
+    name: crnn
+    type: ocr
+    engine: crnn
+    backend: onnx
+    weights: null
+    trained_on: synthetic/real plates (train yourself)
+    licence: MIT
+    status: weights_missing
+    params: null
+    notes: CNN+RNN+CTC. Train with train_crnn.py on a torch machine (or make_synthetic_plates.py
+      data), export to ONNX, add.
+  osnet_x1_0_vehicle:
+    name: osnet_x1_0_vehicle
+    type: reid
+    domain: vehicle
+    architecture: osnet_x1_0
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: needs_training
+    params: null
+    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+  osnet_x0_75_vehicle:
+    name: osnet_x0_75_vehicle
+    type: reid
+    domain: vehicle
+    architecture: osnet_x0_75
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: needs_training
+    params: null
+    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+  osnet_ibn_x1_0_vehicle:
+    name: osnet_ibn_x1_0_vehicle
+    type: reid
+    domain: vehicle
+    architecture: osnet_ibn_x1_0
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: needs_training
+    params: null
+    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+  osnet_ain_x1_0_vehicle:
+    name: osnet_ain_x1_0_vehicle
+    type: reid
+    domain: vehicle
+    architecture: osnet_ain_x1_0
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: needs_training
+    params: null
+    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+  osnet_ain_x0_75_vehicle:
+    name: osnet_ain_x0_75_vehicle
+    type: reid
+    domain: vehicle
+    architecture: osnet_ain_x0_75
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: needs_training
+    params: null
+    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+  osnet_ain_x0_5_vehicle:
+    name: osnet_ain_x0_5_vehicle
+    type: reid
+    domain: vehicle
+    architecture: osnet_ain_x0_5
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: needs_training
+    params: null
+    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+  osnet_ain_x0_25_vehicle:
+    name: osnet_ain_x0_25_vehicle
+    type: reid
+    domain: vehicle
+    architecture: osnet_ain_x0_25
+    backend: onnx
+    weights: null
+    trained_on: unknown
+    licence: MIT
+    status: needs_training
+    params: null
+    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.

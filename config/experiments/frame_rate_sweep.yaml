@@ -1,0 +1,6 @@
+name: frame_rate_sweep
+cameras: config/cameras.yaml
+base: {detector: yolo11n, tracker: bytetrack, reid: auto}
+vary:
+  process_fps: [5, 10, 25]
+repeats: 2

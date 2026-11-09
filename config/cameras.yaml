@@ -1,0 +1,13 @@
+# One entry per camera. "path" is relative to the project root or absolute.
+# start_offset_seconds aligns cameras on a shared clock (default 0).
+# The web UI writes its uploaded cameras to data/workspace.json instead;
+# this file is used by the command-line pipeline.
+cameras:
+  - id: cam1
+    name: Entrance
+    path: data/cam1.mp4
+    start_offset_seconds: 0.0
+  - id: cam2
+    name: Parking
+    path: data/cam2.mp4
+    start_offset_seconds: 0.0

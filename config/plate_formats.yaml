@@ -1,0 +1,21 @@
+# Plate text post-processing formats.
+# Each format is a list of character classes per position:
+#   L = letter, D = digit, A = letter or digit.
+# Look-alike correction swaps 0/O, 1/I, 5/S, 8/B, 2/Z to fit the pattern.
+# The generic format below is only an example. Add your country's format
+# under "formats" with a clear name; do not guess national formats.
+
+formats:
+  - name: generic_example
+    pattern: "LLLDDDD"        # example only: 3 letters then 4 digits
+  # - name: my_country
+  #   pattern: "LLDDDLL"      # <- replace with your real format
+
+# Characters that cost less than a full edit when comparing two plates.
+look_alikes:
+  - ["0", "O"]
+  - ["1", "I"]
+  - ["5", "S"]
+  - ["8", "B"]
+  - ["2", "Z"]
+look_alike_cost: 0.4

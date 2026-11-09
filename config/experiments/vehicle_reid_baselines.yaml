@@ -1,0 +1,8 @@
+name: vehicle_reid_baselines
+cameras: config/cameras.yaml
+base: {detector: yolo11n, tracker: bytetrack, process_fps: 10, reid: auto,
+       car_linking: appearance, plate_detector: plate_yolov8n}
+vary:
+  vehicle_reid: [mobilenetv2_vehicle, shufflenetv2_vehicle, resnet18_vehicle,
+                 vehicle_reid_0001, clip_vehicleid, osnet_x0_25_vehicle]
+repeats: 1

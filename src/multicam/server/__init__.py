@@ -1,0 +1,1 @@
+"""Server package: FastAPI backend for the browser app."""

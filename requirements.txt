@@ -1,0 +1,20 @@
+# Tested versions (Python 3.11, Windows; CPU-only, ONNX Runtime backend).
+# Install: pip install -r requirements.txt
+numpy==2.4.6
+scipy==1.17.1
+opencv-python==4.11.0.86
+onnxruntime==1.31.1
+onnx==1.23.2
+pandas==2.3.3
+psutil==7.2.2
+PyYAML==6.0.3
+matplotlib==3.11.2
+motmetrics==1.4.0
+pillow==13.0.0
+lapx==0.13.1
+fastapi==0.162.2
+uvicorn==0.54.0
+python-multipart==0.0.33
+pydantic==2.14.3
+rapidocr-onnxruntime==1.4.4
+pytest==9.2.0

@@ -1,0 +1,6 @@
+name: detector_comparison
+cameras: config/cameras.yaml
+base: {tracker: bytetrack, process_fps: 10, reid: auto}
+vary:
+  detector: [yolov8n, yolov8s, yolo11n, yolo11s]
+repeats: 2
