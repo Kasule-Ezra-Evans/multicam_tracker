@@ -47,6 +47,16 @@
           </div>
           <button id="upload-btn" class="btn-primary">Add camera</button>
         </div>
+        <div class="mt-4 border-t border-line pt-4">
+          <p class="text-xs text-taupe">Big file (CCTV / 1080p60)? Skip the upload — point to it on this computer instead:</p>
+          <div class="mt-2 grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
+            <div>
+              <label class="field-label" for="local-path">Full path to the video on this computer</label>
+              <input id="local-path" class="input" placeholder="e.g. C:\Users\you\Downloads\wildtrack\cam1.mp4">
+            </div>
+            <button id="local-add-btn" class="btn-ghost">Add from path</button>
+          </div>
+        </div>
       </div>
       <div id="camera-list" class="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
       <div class="mt-6 flex justify-end">

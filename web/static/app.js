@@ -209,6 +209,19 @@ $("upload-btn").addEventListener("click", async () => {
   $("upload-btn").disabled = false; $("upload-btn").textContent = "Add camera";
 });
 
+$("local-add-btn").addEventListener("click", async () => {
+  const path = $("local-path").value.trim();
+  if (!path) { toast("Paste the full path to the video first", "error"); return; }
+  $("local-add-btn").disabled = true; $("local-add-btn").textContent = "Reading…";
+  try {
+    const camera = await jsonPost("/api/cameras/local", { path, name: $("camera-name").value || null });
+    toast("Added " + camera.name + " (read in place, no upload)");
+    $("local-path").value = ""; $("camera-name").value = "";
+    await refreshCameras();
+  } catch (e) { toast(e.message, "error"); }
+  $("local-add-btn").disabled = false; $("local-add-btn").textContent = "Add from path";
+});
+
 /* ---------------- step 2: click targets ---------------- */
 let selectPlayer = null, targetKind = "person", targets = [];
 function refreshTargetCameras() {

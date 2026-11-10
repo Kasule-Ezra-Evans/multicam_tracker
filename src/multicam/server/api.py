@@ -75,12 +75,32 @@ def create_app(workspace=None):
 
     @app.post("/api/cameras")
     async def upload_camera(file: UploadFile = File(...), name: Optional[str] = Form(None)):
-        content = await file.read()
+        # Stream to disk in chunks so large videos never sit fully in RAM.
+        import tempfile
+        suffix = Path(file.filename or "video.mp4").suffix
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp:
+            temp_path = temp.name
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                temp.write(chunk)
         try:
-            camera = workspace.add_camera(content, file.filename or "video.mp4", name)
+            camera = workspace.add_camera_file(temp_path, file.filename or "video.mp4", name)
         except Exception as error:
+            Path(temp_path).unlink(missing_ok=True)
             raise HTTPException(400, f"Could not read video: {error}")
         return camera
+
+    @app.post("/api/cameras/local")
+    def add_local_camera(request: dict = Body(...)):
+        """Register a video already on this computer by full path (no upload)."""
+        try:
+            return workspace.add_camera_local(request.get("path", ""), request.get("name"))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        except Exception as error:
+            raise HTTPException(400, f"Could not read video: {error}")
 
     @app.delete("/api/cameras/{camera_id}")
     def delete_camera(camera_id: str):

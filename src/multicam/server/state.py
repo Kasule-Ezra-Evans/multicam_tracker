@@ -7,6 +7,7 @@ matching gallery, so the selected object keeps one global ID across cameras.
 """
 
 import json
+import shutil
 import threading
 import uuid
 from pathlib import Path
@@ -77,12 +78,12 @@ class Workspace:
             return self.effective_config()
 
     # ---------------- cameras ----------------
-    def add_camera(self, file_bytes, filename, name=None):
-        """Save an uploaded video, probe it and register a camera."""
+    def add_camera_file(self, src_path, filename, name=None):
+        """Move an already-saved upload into the videos folder and register it."""
         camera_id = uuid.uuid4().hex[:8]
         safe_name = Path(filename).name
         path = VIDEO_DIR / f"{camera_id}_{safe_name}"
-        path.write_bytes(file_bytes)
+        shutil.move(str(src_path), str(path))
         try:
             info = probe_video(path)
         except Exception:
@@ -91,7 +92,29 @@ class Workspace:
         camera = {
             "id": camera_id, "name": name or Path(safe_name).stem,
             "path": str(path), "filename": safe_name,
-            "start_offset_seconds": 0.0, "info": info,
+            "start_offset_seconds": 0.0, "info": info, "external": False,
+        }
+        with self.lock:
+            self.cameras.append(camera)
+            self.save()
+        return camera
+
+    def add_camera_local(self, local_path, name=None):
+        """Register a video already on this computer by path (no upload).
+
+        Ideal for very large files: nothing is transferred or copied, the app
+        reads the file in place. Marked external so deleting the camera never
+        deletes the user's original file.
+        """
+        path = Path(local_path).expanduser()
+        if not path.exists():
+            raise ValueError(f"No file at that path: {path}. Paste the full path to the .mp4 on this computer.")
+        info = probe_video(path)  # raises a clear error if it is not a readable video
+        camera_id = uuid.uuid4().hex[:8]
+        camera = {
+            "id": camera_id, "name": name or path.stem,
+            "path": str(path), "filename": path.name,
+            "start_offset_seconds": 0.0, "info": info, "external": True,
         }
         with self.lock:
             self.cameras.append(camera)
@@ -103,11 +126,12 @@ class Workspace:
         return next((c for c in self.cameras if c["id"] == camera_id), None)
 
     def delete_camera(self, camera_id):
-        """Remove a camera, its video file and any targets on it."""
+        """Remove a camera and any targets on it; only delete files we own."""
         with self.lock:
             camera = self.get_camera(camera_id)
             if camera:
-                Path(camera["path"]).unlink(missing_ok=True)
+                if not camera.get("external"):
+                    Path(camera["path"]).unlink(missing_ok=True)
                 self.cameras = [c for c in self.cameras if c["id"] != camera_id]
                 self.targets = [t for t in self.targets if t["camera_id"] != camera_id]
                 self.save()
