@@ -10,11 +10,23 @@ import onnxruntime as ort
 
 
 def make_session(path, threads=0):
-    """Create a CPU ONNX Runtime session with a sensible thread count."""
+    """Create a CPU ONNX Runtime session with a sensible thread count.
+
+    Several sessions (detector, Re-ID, plate, OCR) can be alive at once. If each
+    grabs every core they oversubscribe the CPU and everything slows down, so
+    by default each session gets a share of the physical cores.
+    """
     options = ort.SessionOptions()
     if threads and threads > 0:
         options.intra_op_num_threads = int(threads)
-        options.inter_op_num_threads = 1
+    else:
+        try:
+            import psutil
+            cores = psutil.cpu_count(logical=False) or 4
+        except Exception:
+            cores = 4
+        options.intra_op_num_threads = max(2, cores // 4)
+    options.inter_op_num_threads = 1
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     return ort.InferenceSession(str(path), sess_options=options,
                                 providers=["CPUExecutionProvider"])

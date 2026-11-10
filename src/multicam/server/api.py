@@ -294,16 +294,15 @@ def create_app(workspace=None):
 
     @app.get("/api/runs/{run_id}/frame/{camera_id}")
     def run_frame(run_id: str, camera_id: str, t: float = 0.0, w: int = 0):
-        """Server-decoded JPEG frame; works with any codec the browser can't play."""
+        """Server-decoded JPEG frame; sequential reads + cache keep replay fast."""
+        from .frames import get_jpeg
         path = video_path_for_camera(RUNS_DIR / run_id, camera_id)
         if not path or not Path(path).exists():
             raise HTTPException(404, "Video not found for this run")
-        frame, _, _ = frame_at(path, t)
-        if frame is None:
+        data = get_jpeg(path, t, w)
+        if data is None:
             raise HTTPException(400, "Could not read frame")
-        frame = _downscale(frame, w)
-        ok, buffer = cv2.imencode(".jpg", frame)
-        return Response(content=buffer.tobytes(), media_type="image/jpeg",
+        return Response(content=data, media_type="image/jpeg",
                         headers={"Cache-Control": "no-store"})
 
     @app.get("/api/runs/{run_id}/thumb/{track_key}")
