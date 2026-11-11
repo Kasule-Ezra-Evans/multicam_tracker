@@ -5,6 +5,8 @@ sharpness x size x straightness, optionally votes, then normalises and
 format-corrects the text.
 """
 
+import time
+
 import cv2
 import numpy as np
 
@@ -21,14 +23,19 @@ def _ocr_read(ocr, plate_crop, expected=None):
         return ocr.read(plate_crop)
 
 
-def process_car_crops(car_crops, plate_detector, ocr, config, patterns=None):
+def process_car_crops(car_crops, plate_detector, ocr, config, patterns=None, timings=None):
     """Find and read the best plate across a track's car crops.
 
     car_crops: list of crop dicts (with key 'crop') or raw BGR arrays.
     Returns a dict with raw_text, corrected_text, confidence, confident,
     plate_score, straightness, corners_found, segments_found, segments_expected,
-    plate_crop (best plate image or None).
+    plate_crop (best plate image or None). If ``timings`` is a dict it receives
+    plate_detect_ms and ocr_ms.
     """
+    if timings is None:
+        timings = {}
+    timings.setdefault("plate_detect_ms", 0.0)
+    timings.setdefault("ocr_ms", 0.0)
     empty = {"raw_text": "", "corrected_text": "", "confidence": 0.0, "confident": False,
              "plate_score": 0.0, "straightness": 0.0, "corners_found": False,
              "segments_found": 0, "segments_expected": None, "plate_crop": None}
@@ -41,7 +48,10 @@ def process_car_crops(car_crops, plate_detector, ocr, config, patterns=None):
         car_crop = item["crop"] if isinstance(item, dict) else item
         if car_crop is None or car_crop.size == 0:
             continue
-        for plate in plate_detector.detect_plates(car_crop):
+        start = time.perf_counter()
+        plates = plate_detector.detect_plates(car_crop)
+        timings["plate_detect_ms"] += (time.perf_counter() - start) * 1000.0
+        for plate in plates:
             plate_crop = crop_box(car_crop, plate["box"], padding=0.02)
             if plate_crop.size == 0:
                 continue
@@ -64,7 +74,9 @@ def process_car_crops(car_crops, plate_detector, ocr, config, patterns=None):
         plate_crop = candidate["crop"]
         if config.get("perspective_correction") and candidate["corners"] is not None:
             plate_crop = perspective_correct(plate_crop, candidate["corners"])
+        start = time.perf_counter()
         text, confidence = _ocr_read(ocr, plate_crop) if ocr is not None else ("", 0.0)
+        timings["ocr_ms"] += (time.perf_counter() - start) * 1000.0
         readings.append((normalize_text(text), float(confidence), candidate))
 
     # Confidence-weighted vote for the most common text.

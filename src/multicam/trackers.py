@@ -18,12 +18,13 @@ class KalmanBoxFilter:
     Measurement: [cx, cy, aspect, height] where aspect = width / height.
     """
 
+    # Shared constant matrices (were rebuilt for every new track).
+    MOTION = np.eye(8, dtype=np.float64) + np.eye(8, 8, 4, dtype=np.float64)
+    MEASUREMENT = np.eye(4, 8, dtype=np.float64)
+
     def __init__(self, box):
-        ndim, dt = 4, 1.0
-        self.motion = np.eye(8, dtype=np.float64)
-        for i in range(ndim):
-            self.motion[i, i + ndim] = dt
-        self.measurement = np.eye(4, 8, dtype=np.float64)
+        self.motion = self.MOTION
+        self.measurement = self.MEASUREMENT
         self.std_weight_position = 1.0 / 20
         self.std_weight_velocity = 1.0 / 160
         cx, cy, aspect, height = self.box_to_z(box)
@@ -73,10 +74,11 @@ class KalmanBoxFilter:
         z = self.box_to_z(box)
         projected = self.measurement @ self.x
         residual = z - projected
-        S = self.measurement @ self.P @ self.measurement.T + self.R
-        gain = self.P @ self.measurement.T @ np.linalg.inv(S)
+        PHt = self.P[:, :4]                     # P @ H.T for H = [I 0]
+        S = PHt[:4] + self.R                    # H @ P @ H.T + R
+        gain = np.linalg.solve(S, PHt.T).T      # P H^T S^-1 without an explicit inverse
         self.x = self.x + gain @ residual
-        self.P = (np.eye(8) - gain @ self.measurement) @ self.P
+        self.P = self.P - gain @ PHt.T
         return self.z_to_box(self.x)
 
     def box(self):

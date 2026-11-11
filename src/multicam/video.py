@@ -54,20 +54,52 @@ def frame_at(path, seconds):
     return frame, index / fps, index
 
 
+def open_capture(path, hw_decode="auto", threads=0):
+    """Open a video, preferring the integrated GPU's hardware decoder.
+
+    Software H.264 decoding of 1080p costs ~20 ms of CPU per source frame, and
+    every source frame must be decoded even when only a few are analysed. The
+    iGPU's fixed-function decoder (D3D11/VAAPI through FFmpeg) costs ~8x less
+    CPU. Returns (capture, hw_active).
+    """
+    mode = str(hw_decode).lower() if hw_decode is not None else "auto"
+    params = []
+    if threads and int(threads) > 0 and hasattr(cv2, "CAP_PROP_N_THREADS"):
+        params += [cv2.CAP_PROP_N_THREADS, int(threads)]
+    if mode not in ("false", "off", "0", "none") and hasattr(cv2, "CAP_PROP_HW_ACCELERATION"):
+        hw_params = [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY] + params
+        capture = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG, hw_params)
+        if capture.isOpened():
+            active = capture.get(cv2.CAP_PROP_HW_ACCELERATION) not in (0, cv2.VIDEO_ACCELERATION_NONE)
+            if active:
+                return capture, True
+        capture.release()
+    if params:
+        capture = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG, params)
+        if capture.isOpened():
+            return capture, False
+        capture.release()
+    return cv2.VideoCapture(str(path)), False
+
+
 class CameraReader:
     """Iterate one camera's frames at a target processed-frames-per-second.
 
     Yields dicts: camera_id, frame_index (original), timestamp (video seconds),
     global_timestamp (video seconds + start offset), frame (BGR), skipped
     (number of frames grab-skipped since the previous yielded frame),
-    decode_ms (time spent decoding this frame).
+    decode_ms (ALL reader time for this sample: skipped-frame grabs + the read).
     """
 
-    def __init__(self, camera_id, path, process_fps, start_offset_seconds=0.0):
+    def __init__(self, camera_id, path, process_fps, start_offset_seconds=0.0,
+                 hw_decode="auto", decoder_threads=0):
         self.camera_id = camera_id
         self.path = str(path)
         self.process_fps = float(process_fps)
         self.start_offset = float(start_offset_seconds)
+        self.hw_decode = hw_decode
+        self.decoder_threads = decoder_threads
+        self.hw_active = None
         info = probe_video(path)
         self.fps = info["fps"] or 25.0
         self.duration = info["duration_seconds"]
@@ -77,24 +109,24 @@ class CameraReader:
     def __iter__(self):
         import time
 
-        capture = cv2.VideoCapture(self.path)
+        capture, self.hw_active = open_capture(self.path, self.hw_decode, self.decoder_threads)
         if not capture.isOpened():
             raise FileNotFoundError(f"Cannot open video: {self.path}")
         interval = 1.0 / self.process_fps
         next_time = 0.0
         index = 0
         skipped = 0
+        start = time.perf_counter()
         try:
             while True:
                 position = index / self.fps
                 if position + 1e-9 < next_time:
-                    # Too early: skip this frame without decoding pixels.
+                    # Too early: advance without colour conversion.
                     if not capture.grab():
                         break
                     index += 1
                     skipped += 1
                     continue
-                start = time.perf_counter()
                 ok, frame = capture.read()
                 decode_ms = (time.perf_counter() - start) * 1000.0
                 if not ok:
@@ -111,8 +143,129 @@ class CameraReader:
                 skipped = 0
                 index += 1
                 next_time += interval
+                start = time.perf_counter()
         finally:
             capture.release()
+
+
+_END = object()
+
+
+class FrameFeed:
+    """Read one camera in its own thread, a few frames ahead (bounded queue).
+
+    ``prepare(item)`` runs in this thread too (detector resize/blob, motion
+    score), so cameras decode and pre-process in parallel instead of one after
+    another on the analysis thread. Reader exceptions are re-raised on ``get``.
+    """
+
+    def __init__(self, reader, prepare=None, depth=4):
+        import queue
+        import threading
+        self.reader = reader
+        self.prepare = prepare
+        self.queue = queue.Queue(maxsize=max(1, int(depth)))
+        self.stop_event = threading.Event()
+        self.error = None
+        self.thread = threading.Thread(target=self._run, name=f"feed-{reader.camera_id}",
+                                       daemon=True)
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def _put(self, value):
+        import queue
+        while not self.stop_event.is_set():
+            try:
+                self.queue.put(value, timeout=0.2)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _run(self):
+        try:
+            for item in self.reader:
+                if self.stop_event.is_set():
+                    break
+                if self.prepare is not None:
+                    self.prepare(item)
+                if not self._put(item):
+                    break
+        except BaseException as error:  # surfaced on the consumer side
+            self.error = error
+        finally:
+            self._put(_END)
+
+    def get(self):
+        """Next item, or None at the end of the video."""
+        item = self.queue.get()
+        if item is _END:
+            if self.error is not None:
+                raise self.error
+            return None
+        return item
+
+    def depth(self):
+        return self.queue.qsize()
+
+    def stop(self):
+        """Ask the reader thread to finish and release its queue slots."""
+        import queue
+        self.stop_event.set()
+        try:
+            while True:
+                self.queue.get_nowait()
+        except queue.Empty:
+            pass
+
+
+def merge_feeds(feeds):
+    """Merge FrameFeeds into one global-timestamp-ordered stream."""
+    import heapq
+
+    heap = []
+    for order, feed in enumerate(feeds):
+        first = feed.get()
+        if first is not None:
+            heapq.heappush(heap, (first["global_timestamp"], order, first, feed))
+    while heap:
+        _, order, item, feed = heapq.heappop(heap)
+        yield item
+        following = feed.get()
+        if following is not None:
+            heapq.heappush(heap, (following["global_timestamp"], order, following, feed))
+
+
+class MotionGate:
+    """Cheap per-camera activity score so idle CCTV frames can skip detection.
+
+    Works on a 96x54 grey thumbnail: the fraction of pixels that changed versus
+    a slowly-updated background. A fixed camera watching an empty scene scores
+    about 0; anyone walking in pushes it well above the threshold.
+    """
+
+    def __init__(self, threshold=0.002, pixel_delta=18, learning_rate=0.05, size=(96, 54)):
+        self.threshold = float(threshold)
+        self.pixel_delta = float(pixel_delta)
+        self.learning_rate = float(learning_rate)
+        self.size = tuple(size)
+        self.background = None
+
+    def score(self, frame):
+        """Fraction of thumbnail pixels that differ from the background."""
+        small = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA)
+        gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (3, 3), 0).astype("float32")
+        if self.background is None:
+            self.background = gray
+            return 1.0  # first frame: always analyse
+        changed = float((cv2.absdiff(gray, self.background) > self.pixel_delta).mean())
+        cv2.accumulateWeighted(gray, self.background, self.learning_rate)
+        return changed
+
+    def active(self, score):
+        return score >= self.threshold
 
 
 def merge_cameras(readers):

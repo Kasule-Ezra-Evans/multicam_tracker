@@ -49,10 +49,11 @@ def combined_score(sharpness, size, straightness, weights):
     return total
 
 
-def crop_box(frame, box, padding=0.05):
+def crop_box(frame, box, padding=0.05, copy=True):
     """Cut a box out of a frame with small padding, clipped to the frame.
 
-    box is (x1, y1, x2, y2) in pixels. Returns the crop (may be empty).
+    box is (x1, y1, x2, y2) in pixels. Returns the crop (may be empty). With
+    ``copy=False`` a view is returned; CropKeeper copies only crops it keeps.
     """
     height, width = frame.shape[:2]
     x1, y1, x2, y2 = [float(v) for v in box]
@@ -64,7 +65,8 @@ def crop_box(frame, box, padding=0.05):
     y2 = min(height, int(y2 + pad_y))
     if x2 <= x1 or y2 <= y1:
         return np.zeros((0, 0, 3), dtype=np.uint8)
-    return frame[y1:y2, x1:x2].copy()
+    view = frame[y1:y2, x1:x2]
+    return view.copy() if copy else view
 
 
 class CropKeeper:
@@ -106,21 +108,23 @@ class CropKeeper:
         if self.strategy == "first" and self.crops:
             return False
         score, sharp, size = self._score(crop, straightness)
+        if self.strategy != "all" and len(self.crops) >= self.top_k:
+            worst = min(range(len(self.crops)), key=lambda i: self.crops[i]["score"])
+            if score <= self.crops[worst]["score"]:
+                return False  # rejected: the view is never copied
+        else:
+            worst = None
+        # Own the pixels of kept crops only (a view would pin the whole frame).
+        stored = crop.copy() if crop.base is not None else crop
         item = {
-            "crop": crop, "score": score, "sharpness": sharp, "size": size,
+            "crop": stored, "score": score, "sharpness": sharp, "size": size,
             "frame_index": frame_index, "timestamp": timestamp, "box": list(box),
         }
-        if self.strategy == "all":
+        if worst is None:
             self.crops.append(item)
-            return True
-        if len(self.crops) < self.top_k:
-            self.crops.append(item)
-            return True
-        worst = min(range(len(self.crops)), key=lambda i: self.crops[i]["score"])
-        if score > self.crops[worst]["score"]:
+        else:
             self.crops[worst] = item
-            return True
-        return False
+        return True
 
     def best(self):
         """Stored crops sorted best-first."""

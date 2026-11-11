@@ -46,6 +46,14 @@ class Identity:
         self.embeddings.append(np.asarray(embedding, dtype=np.float32))
         if len(self.embeddings) > limit:
             self.embeddings = self.embeddings[-limit:]
+        self._matrix = None
+
+    def matrix(self):
+        """Stored embeddings as one [K, dim] array (cached until changed)."""
+        cached = getattr(self, "_matrix", None)
+        if cached is None and self.embeddings:
+            cached = self._matrix = np.stack(self.embeddings).astype(np.float32)
+        return cached
 
     def touch(self, camera_id, now):
         """Record that this identity was seen in a camera at a time."""
@@ -117,27 +125,46 @@ class Gallery:
         else:
             identity.active_cameras.discard(camera_id)
 
+    def _eligible(self, camera_id, extra_filter=None):
+        """IDs that may take a track from this camera and have embeddings."""
+        return [gid for gid, ident in self.identities.items()
+                if camera_id not in ident.active_cameras
+                and ident.embeddings
+                and (extra_filter is None or extra_filter(ident))]
+
+    def distance_matrix(self, embeddings, gids):
+        """[tracks x identities] min cosine distance, in one matrix product."""
+        if not gids or len(embeddings) == 0:
+            return np.zeros((len(embeddings), 0), dtype=np.float64)
+        blocks = [self.identities[gid].matrix() for gid in gids]
+        stacked = np.concatenate(blocks, axis=0)                       # [E, dim]
+        starts = np.cumsum([0] + [len(b) for b in blocks[:-1]])
+        queries = np.stack([np.asarray(e, dtype=np.float32) for e in embeddings])
+        distances = 1.0 - queries @ stacked.T                         # [T, E]
+        return np.minimum.reduceat(distances, starts, axis=1).astype(np.float64)
+
+    @staticmethod
+    def _margins(row):
+        """Distance gap to the next-best identity for every column of one row."""
+        order = np.argsort(row, kind="stable")
+        margins = np.full(len(row), float("inf"))
+        sorted_row = row[order]
+        margins[order[:-1]] = sorted_row[1:] - sorted_row[:-1]
+        return margins
+
     def candidates(self, embedding, camera_id, extra_filter=None):
         """Score every eligible identity against one track embedding.
 
         Returns a list of (distance, global_id, margin) sorted by distance.
         The same-camera sanity rule excludes IDs already active in this camera.
         """
-        scored = []
-        for gid, identity in self.identities.items():
-            if camera_id in identity.active_cameras:
-                continue
-            if extra_filter and not extra_filter(identity):
-                continue
-            distance = identity.distance_to(embedding)
-            if distance < float("inf"):
-                scored.append((distance, gid))
-        scored.sort()
-        out = []
-        for position, (distance, gid) in enumerate(scored):
-            margin = (scored[position + 1][0] - distance) if position + 1 < len(scored) else float("inf")
-            out.append((distance, gid, margin))
-        return out
+        gids = self._eligible(camera_id, extra_filter)
+        if not gids:
+            return []
+        row = self.distance_matrix([embedding], gids)[0]
+        margins = self._margins(row)
+        order = np.argsort(row, kind="stable")
+        return [(float(row[i]), gids[i], float(margins[i])) for i in order]
 
     def match_tracks(self, tracks, camera_id, now, extra_filter=None):
         """Match a batch of ready tracks to the gallery with the Hungarian method.
@@ -151,17 +178,13 @@ class Gallery:
         if not tracks:
             return results
 
-        eligible = [gid for gid, ident in self.identities.items()
-                    if camera_id not in ident.active_cameras
-                    and ident.embeddings
-                    and (extra_filter is None or extra_filter(ident))]
-        # Cost matrix: rows = tracks, cols = identities; forbidden pairs get a
-        # large cost. Unmatched tracks fall through to "new".
+        eligible = self._eligible(camera_id, extra_filter)
+        # Cost matrix: rows = tracks, cols = identities; unmatched tracks fall
+        # through to "new". One matrix product instead of nested Python loops.
         big = 1e6
         cost = np.full((len(tracks), max(len(eligible), 1)), big, dtype=np.float64)
-        for row, track in enumerate(tracks):
-            for col, gid in enumerate(eligible):
-                cost[row, col] = self.identities[gid].distance_to(track["embedding"])
+        if eligible:
+            cost[:, :len(eligible)] = self.distance_matrix([t["embedding"] for t in tracks], eligible)
         rows, cols = linear_sum_assignment(cost)
         assigned_ids = set()
         for row, col in zip(rows, cols):
@@ -174,8 +197,7 @@ class Gallery:
             if gid in assigned_ids:
                 continue
             assigned_ids.add(gid)
-            scored = self.candidates(tracks[row]["embedding"], camera_id, extra_filter)
-            margin = next((m for d, g, m in scored if g == gid), float("inf"))
+            margin = float(self._margins(cost[row, :len(eligible)])[col])
             results[row] = {
                 "global_id": gid, "matched_by": "appearance", "distance": distance,
                 "margin": margin, "uncertain": margin < self.margin_threshold,
