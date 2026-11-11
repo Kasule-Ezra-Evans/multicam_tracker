@@ -67,19 +67,32 @@ class ModelRunner:
         self.threads = int(threads or 0)
         self.precision = precision if precision in ("f16", "f32") else "f16"
         self.concurrency = max(1, int(concurrency))
-        self.declared = _declared_shape(self.path)
+        self.is_ir = self.path.suffix.lower() == ".xml"  # OpenVINO IR (.xml + .bin)
+        self.declared = None if self.is_ir else _declared_shape(self.path)
         self.runtime, self.device = resolve_device(device)
         self._lock = threading.Lock()
         self._local = threading.local()
         self._compiled = {}
         self._flexible = bool(flexible_batch)
         self.fixed_batch = None
+        if self.is_ir and self.runtime == "onnxruntime":
+            # IR models only run on OpenVINO; its CPU plugin is the CPU path.
+            if openvino_core() is None:
+                raise ImportError(f"{self.path.name} needs OpenVINO: pip install openvino")
+            self.runtime, self.device = "openvino", "CPU"
         if self.runtime == "openvino":
             try:
                 self._init_openvino()
             except Exception:
-                # Driver or model problem: fall back to the CPU runtime.
-                self.runtime, self.device = "onnxruntime", "CPU"
+                if self.device == "CPU":
+                    raise
+                # Driver/compiler problem on the accelerator: use the CPU.
+                self._compiled = {}
+                if self.is_ir:
+                    self.device = "CPU"
+                    self._init_openvino()
+                else:
+                    self.runtime, self.device = "onnxruntime", "CPU"
         if self.runtime == "onnxruntime":
             self._init_onnxruntime(flexible_batch)
 

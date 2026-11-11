@@ -19,3 +19,6 @@ venv/
 
 # OpenVINO compiled-kernel cache (machine specific, rebuilt automatically)
 models/.ov_cache/
+
+# Machine-specific outputs of tools/quantize_models.py (calibrated on local videos)
+models/int8_report.json

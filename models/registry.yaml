@@ -14,6 +14,7 @@ models:
     notes: Dynamic-input ONNX export. Main comparison model.
     sha256: b1a053916c9d667d05a53bfb43764a0aabb11dee20795af75b8ce408760685d3
     size_mb: 11.29
+    category: download
   yolo11s:
     name: yolo11s
     type: detector
@@ -29,6 +30,7 @@ models:
     notes: Dynamic-input ONNX export. Main comparison model.
     sha256: f750b6dbdfb7346ce2f109246c9d1950d030904daab3d49bf2942d4772ce69df
     size_mb: 38.17
+    category: download
   yolov8n:
     name: yolov8n
     type: detector
@@ -43,6 +45,7 @@ models:
     notes: No COCO ONNX obtained. On a torch machine run `yolo export model=yolov8n.pt
       format=onnx dynamic=True`, then `manage_models.py add --type detector --name
       yolov8n --weights <file>`.
+    category: export_elsewhere
   yolov8s:
     name: yolov8s
     type: detector
@@ -55,72 +58,51 @@ models:
     status: weights_missing
     params: null
     notes: Export with ultralytics on a torch machine, then add.
-  yolov8m:
-    name: yolov8m
-    type: detector
-    architecture: yolov8m
-    backend: onnx
-    weights: null
-    trained_on: COCO
-    licence: AGPL-3.0
-    status: weights_missing
-    params: null
-    notes: Heavy, not for ordinary computers. Export+add.
-  yolov8l:
-    name: yolov8l
-    type: detector
-    architecture: yolov8l
-    backend: onnx
-    weights: null
-    trained_on: COCO
-    licence: AGPL-3.0
-    status: weights_missing
-    params: null
-    notes: Heavy, not for ordinary computers. Export+add.
-  yolov8x:
-    name: yolov8x
-    type: detector
-    architecture: yolov8x
-    backend: onnx
-    weights: null
-    trained_on: COCO
-    licence: AGPL-3.0
-    status: weights_missing
-    params: null
-    notes: Heavy, not for ordinary computers. Export+add.
+    category: export_elsewhere
   yolo11m:
     name: yolo11m
     type: detector
     architecture: yolo11m
     backend: onnx
-    weights: null
+    weights: models/detectors/yolo11m.onnx
     trained_on: COCO
-    licence: AGPL-3.0
-    status: weights_missing
+    licence: AGPL-3.0 (Ultralytics); ONNX export by unileon-robotics
+    status: ready
     params: null
-    notes: Heavy. Available from unileon-robotics/YOLO11-ONNX; download+add.
+    notes: 'Medium detector: accuracy reference for experiments; slower.'
+    url: https://huggingface.co/unileon-robotics/YOLO11-ONNX
+    download_url: https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/dynamic/yolo11m.onnx
+    category: download
+    sha256: d60f8f00fdb3e27cc7d6ab63fffbe1481e4a000ef45565f1e2f6d3cb177ccee3
+    size_mb: 80.77
   yolo11l:
     name: yolo11l
     type: detector
     architecture: yolo11l
     backend: onnx
-    weights: null
+    weights: models/detectors/yolo11l.onnx
     trained_on: COCO
-    licence: AGPL-3.0
+    licence: AGPL-3.0 (Ultralytics); ONNX export by unileon-robotics
     status: weights_missing
     params: null
-    notes: Heavy. Download+add.
+    notes: 'Large detector: heavy on a laptop; accuracy reference only.'
+    url: https://huggingface.co/unileon-robotics/YOLO11-ONNX
+    download_url: https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/dynamic/yolo11l.onnx
+    category: download
   yolo11x:
     name: yolo11x
     type: detector
     architecture: yolo11x
     backend: onnx
-    weights: null
+    weights: models/detectors/yolo11x.onnx
     trained_on: COCO
-    licence: AGPL-3.0
+    licence: AGPL-3.0 (Ultralytics); ONNX export by unileon-robotics
     status: weights_missing
     params: null
-    notes: Heavy. Download+add.
+    notes: 'Extra-large detector: very heavy on a laptop; accuracy reference only.'
+    url: https://huggingface.co/unileon-robotics/YOLO11-ONNX
+    download_url: https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/dynamic/yolo11x.onnx
+    category: download
   bytetrack:
     name: bytetrack
     type: tracker
@@ -132,6 +114,7 @@ models:
     status: ready
     params: 0
     notes: Pure NumPy/SciPy implementation.
+    category: builtin
   ocsort:
     name: ocsort
     type: tracker
@@ -143,6 +126,7 @@ models:
     status: ready
     params: 0
     notes: OC-SORT-style with observation-centric recovery and momentum.
+    category: builtin
   osnet_x0_25:
     name: osnet_x0_25
     type: reid
@@ -160,6 +144,7 @@ models:
       Default person model.
     sha256: e78604f4ccda49b8f41cd0f8f7303800ce75d2361895ebb0729513c1bf53d277
     size_mb: 0.91
+    category: download
   histogram_person:
     name: histogram_person
     type: reid
@@ -173,6 +158,7 @@ models:
     params: 0
     notes: No-weights classical baseline. NOT a learned Re-ID model; for exercising
       the pipeline only.
+    category: builtin
   osnet_x1_0:
     name: osnet_x1_0
     type: reid
@@ -185,6 +171,7 @@ models:
     status: weights_missing
     params: null
     notes: Export an OSNet Re-ID model to ONNX on a torch machine, then add.
+    category: export_elsewhere
   osnet_x0_75:
     name: osnet_x0_75
     type: reid
@@ -197,6 +184,7 @@ models:
     status: weights_missing
     params: null
     notes: Export+add.
+    category: export_elsewhere
   osnet_x0_5:
     name: osnet_x0_5
     type: reid
@@ -209,6 +197,7 @@ models:
     status: weights_missing
     params: null
     notes: Export+add.
+    category: export_elsewhere
   osnet_ibn_x1_0:
     name: osnet_ibn_x1_0
     type: reid
@@ -221,6 +210,7 @@ models:
     status: weights_missing
     params: null
     notes: Export+add.
+    category: export_elsewhere
   osnet_ain_x1_0:
     name: osnet_ain_x1_0
     type: reid
@@ -233,6 +223,7 @@ models:
     status: weights_missing
     params: null
     notes: Export+add.
+    category: export_elsewhere
   osnet_ain_x0_75:
     name: osnet_ain_x0_75
     type: reid
@@ -245,6 +236,7 @@ models:
     status: weights_missing
     params: null
     notes: Export+add.
+    category: export_elsewhere
   osnet_ain_x0_5:
     name: osnet_ain_x0_5
     type: reid
@@ -257,6 +249,7 @@ models:
     status: weights_missing
     params: null
     notes: Export+add.
+    category: export_elsewhere
   osnet_ain_x0_25:
     name: osnet_ain_x0_25
     type: reid
@@ -269,6 +262,7 @@ models:
     status: weights_missing
     params: null
     notes: Export+add.
+    category: export_elsewhere
   lightmbn:
     name: lightmbn
     type: reid
@@ -281,6 +275,7 @@ models:
     status: weights_missing
     params: null
     notes: Obtain from LightMBN repo / BoxMOT zoo, export to ONNX, add.
+    category: export_elsewhere
   mobilenetv2:
     name: mobilenetv2
     type: reid
@@ -294,6 +289,7 @@ models:
     params: null
     notes: ImageNet backbone is NOT a Re-ID model. Train with train_reid.py --domain
       person, export to ONNX, add.
+    category: train
   shufflenetv2:
     name: shufflenetv2
     type: reid
@@ -306,6 +302,7 @@ models:
     status: weights_missing
     params: null
     notes: Train with train_reid.py, export, add.
+    category: train
   resnet18:
     name: resnet18
     type: reid
@@ -318,6 +315,7 @@ models:
     status: weights_missing
     params: null
     notes: Train with train_reid.py, export, add.
+    category: train
   osnet_x0_25_vehicle:
     name: osnet_x0_25_vehicle
     type: reid
@@ -336,6 +334,7 @@ models:
       car evidence.
     sha256: e78604f4ccda49b8f41cd0f8f7303800ce75d2361895ebb0729513c1bf53d277
     size_mb: 0.91
+    category: download
   histogram_vehicle:
     name: histogram_vehicle
     type: reid
@@ -348,31 +347,25 @@ models:
     status: ready
     params: 0
     notes: No-weights classical baseline for vehicles.
+    category: builtin
   vehicle_reid_0001:
     name: vehicle_reid_0001
     type: reid
     domain: vehicle
-    architecture: osnet
-    backend: onnx
+    architecture: omz_vehicle_reid
+    backend: openvino_ir
     weights: null
-    trained_on: VeRi (OpenVINO zoo)
+    trained_on: VeRi-776 + others (Intel Open Model Zoo)
     licence: Apache-2.0
     status: weights_missing
     params: null
-    notes: OpenVINO Open Model Zoo vehicle-reid-0001 (208x208, 512-d). Convert to
-      ONNX and add; needs requirements-openvino.txt.
-  clip_vehicleid:
-    name: clip_vehicleid
-    type: reid
-    domain: vehicle
-    architecture: clip
-    backend: onnx
-    weights: null
-    trained_on: VehicleID
-    licence: check BoxMOT
-    status: weights_missing
-    params: null
-    notes: Heavy, not for ordinary computers. Accuracy reference only.
+    notes: 'Intel OMZ ''public'' model: published as source weights that need omz_converter
+      (PyTorch) on another machine; convert to OpenVINO IR, then add with manage_models.py.'
+    url: https://docs.openvino.ai/2023.3/omz_models_model_vehicle_reid_0001.html
+    input_format: bgr255
+    category: export_elsewhere
+    sha256: d7b79aeba40e0eb6a824ce24220a08fccaf1618ede96a676ed9bc7c61a31b8d1
+    size_mb: 0.0
   mobilenetv2_vehicle:
     name: mobilenetv2_vehicle
     type: reid
@@ -385,6 +378,7 @@ models:
     status: weights_missing
     params: null
     notes: Train with train_reid.py --domain vehicle (VeRi-776), export, add.
+    category: train
   shufflenetv2_vehicle:
     name: shufflenetv2_vehicle
     type: reid
@@ -397,6 +391,7 @@ models:
     status: weights_missing
     params: null
     notes: Train --domain vehicle, export, add.
+    category: train
   resnet18_vehicle:
     name: resnet18_vehicle
     type: reid
@@ -409,6 +404,7 @@ models:
     status: weights_missing
     params: null
     notes: Train --domain vehicle, export, add.
+    category: train
   osnet_x0_5_vehicle:
     name: osnet_x0_5_vehicle
     type: reid
@@ -421,6 +417,7 @@ models:
     status: weights_missing
     params: null
     notes: Train --domain vehicle, export, add.
+    category: train
   plate_yolov8n:
     name: plate_yolov8n
     type: plate_detector
@@ -436,6 +433,7 @@ models:
     notes: YOLOv8n fine-tuned on plates. Default plate detector.
     sha256: 85d236280a1301ad98907947d284951dd2b20c23a6786ff50f7e6a8ec515bd50
     size_mb: 12.24
+    category: download
   plate_yolo11n:
     name: plate_yolo11n
     type: plate_detector
@@ -447,6 +445,7 @@ models:
     status: weights_missing
     params: null
     notes: Train with train_plate_detector.py (default yolo11n), export to ONNX, add.
+    category: train
   plate_yolo11s:
     name: plate_yolo11s
     type: plate_detector
@@ -458,6 +457,7 @@ models:
     status: weights_missing
     params: null
     notes: Train with train_plate_detector.py, export, add.
+    category: train
   paddleocr:
     name: paddleocr
     type: ocr
@@ -470,6 +470,7 @@ models:
     params: null
     notes: PP-OCR mobile models via RapidOCR / ONNX Runtime. General OCR, not plate-specialised;
       accuracy on plates is limited. Default OCR.
+    category: builtin
   seg_cnn:
     name: seg_cnn
     type: ocr
@@ -482,6 +483,7 @@ models:
     params: 0
     notes: Classical segmentation + font-template matching. Weak baseline; logs segments
       found vs expected.
+    category: builtin
   crnn:
     name: crnn
     type: ocr
@@ -494,6 +496,7 @@ models:
     params: null
     notes: CNN+RNN+CTC. Train with train_crnn.py on a torch machine (or make_synthetic_plates.py
       data), export to ONNX, add.
+    category: train
   osnet_x1_0_vehicle:
     name: osnet_x1_0_vehicle
     type: reid
@@ -506,6 +509,7 @@ models:
     status: needs_training
     params: null
     notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+    category: train
   osnet_x0_75_vehicle:
     name: osnet_x0_75_vehicle
     type: reid
@@ -518,6 +522,7 @@ models:
     status: needs_training
     params: null
     notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+    category: train
   osnet_ibn_x1_0_vehicle:
     name: osnet_ibn_x1_0_vehicle
     type: reid
@@ -530,6 +535,7 @@ models:
     status: needs_training
     params: null
     notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+    category: train
   osnet_ain_x1_0_vehicle:
     name: osnet_ain_x1_0_vehicle
     type: reid
@@ -542,6 +548,7 @@ models:
     status: needs_training
     params: null
     notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+    category: train
   osnet_ain_x0_75_vehicle:
     name: osnet_ain_x0_75_vehicle
     type: reid
@@ -554,6 +561,7 @@ models:
     status: needs_training
     params: null
     notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+    category: train
   osnet_ain_x0_5_vehicle:
     name: osnet_ain_x0_5_vehicle
     type: reid
@@ -566,6 +574,7 @@ models:
     status: needs_training
     params: null
     notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+    category: train
   osnet_ain_x0_25_vehicle:
     name: osnet_ain_x0_25_vehicle
     type: reid
@@ -578,3 +587,124 @@ models:
     status: needs_training
     params: null
     notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
+    category: train
+  person_reid_retail_0277:
+    name: person_reid_retail_0277
+    type: reid
+    domain: person
+    architecture: omz_person_reid
+    backend: openvino_ir
+    weights: models/reid/person-reidentification-retail-0277.xml
+    url: https://docs.openvino.ai/2023.3/omz_models_model_person_reidentification_retail_0277.html
+    download_url: https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0277/FP32/person-reidentification-retail-0277.xml
+    trained_on: Market-1501 / MSMT17 style data (Intel Open Model Zoo; see model card)
+    licence: Apache-2.0
+    status: ready
+    params: null
+    notes: Largest Intel person Re-ID (highest accuracy, slowest). OpenVINO IR; runs
+      on CPU, iGPU or NPU.
+    input_format: bgr255
+    category: download
+    sha256: 5adcc4ff114737479ee16c1a7f525a7e8e1487d86c7ee7a1b50fcd68ee71f596
+    size_mb: 0.45
+  person_reid_retail_0286:
+    name: person_reid_retail_0286
+    type: reid
+    domain: person
+    architecture: omz_person_reid
+    backend: openvino_ir
+    weights: models/reid/person-reidentification-retail-0286.xml
+    url: https://docs.openvino.ai/2023.3/omz_models_model_person_reidentification_retail_0286.html
+    download_url: https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0286/FP32/person-reidentification-retail-0286.xml
+    trained_on: Market-1501 / MSMT17 style data (Intel Open Model Zoo; see model card)
+    licence: Apache-2.0
+    status: ready
+    params: null
+    notes: Mid-size Intel person Re-ID. OpenVINO IR; runs on CPU, iGPU or NPU.
+    input_format: bgr255
+    category: download
+    sha256: d9669dabfa73717a78da9e3b78374571e346cf1c9edf6cb5ff01ed296c878c30
+    size_mb: 0.45
+  person_reid_retail_0287:
+    name: person_reid_retail_0287
+    type: reid
+    domain: person
+    architecture: omz_person_reid
+    backend: openvino_ir
+    weights: models/reid/person-reidentification-retail-0287.xml
+    url: https://docs.openvino.ai/2023.3/omz_models_model_person_reidentification_retail_0287.html
+    download_url: https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0287/FP32/person-reidentification-retail-0287.xml
+    trained_on: Market-1501 / MSMT17 style data (Intel Open Model Zoo; see model card)
+    licence: Apache-2.0
+    status: ready
+    params: null
+    notes: Small Intel person Re-ID. OpenVINO IR; runs on CPU, iGPU or NPU.
+    input_format: bgr255
+    category: download
+    sha256: 09af746c1068a3e89355e1f0226d3d6982dc1cd77634b1f70a40f1f654a94be1
+    size_mb: 0.45
+  person_reid_retail_0288:
+    name: person_reid_retail_0288
+    type: reid
+    domain: person
+    architecture: omz_person_reid
+    backend: openvino_ir
+    weights: models/reid/person-reidentification-retail-0288.xml
+    url: https://docs.openvino.ai/2023.3/omz_models_model_person_reidentification_retail_0288.html
+    download_url: https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0288/FP32/person-reidentification-retail-0288.xml
+    trained_on: Market-1501 / MSMT17 style data (Intel Open Model Zoo; see model card)
+    licence: Apache-2.0
+    status: ready
+    params: null
+    notes: Smallest Intel person Re-ID (fastest). OpenVINO IR; runs on CPU, iGPU or
+      NPU.
+    input_format: bgr255
+    category: download
+    sha256: 30f452b2ed2763f7bf429eea23f8f243ad0e7f3cdd7226db6888f1660efb3424
+    size_mb: 0.45
+  yolo11n_int8:
+    name: yolo11n_int8
+    type: detector
+    architecture: yolo11n
+    backend: openvino_ir
+    weights: models/detectors/yolo11n_int8.xml
+    trained_on: COCO
+    licence: AGPL-3.0 (Ultralytics); ONNX export by unileon-robotics
+    status: ready
+    notes: 'INT8 version of yolo11n, quantized on this machine with NNCF using 200
+      frames from your videos. Recall of the original''s boxes: 0.958.'
+    category: generated
+    quantized_from: yolo11n
+    sha256: ac35e63d2192058a006dbfc76ca7400a6dffb040e6053a32e28eec1e90cb5e33
+    size_mb: 1.35
+  yolo11s_int8:
+    name: yolo11s_int8
+    type: detector
+    architecture: yolo11s
+    backend: openvino_ir
+    weights: models/detectors/yolo11s_int8.xml
+    trained_on: COCO
+    licence: AGPL-3.0 (Ultralytics); ONNX export by unileon-robotics
+    status: ready
+    notes: 'INT8 version of yolo11s, quantized on this machine with NNCF using 200
+      frames from your videos. Recall of the original''s boxes: 0.985.'
+    category: generated
+    quantized_from: yolo11s
+    sha256: 66d186e5559f8507f985a856579598195f3333cfa46a0d4cb021b1b5f3e2f59b
+    size_mb: 1.35
+  osnet_x0_25_int8:
+    name: osnet_x0_25_int8
+    type: reid
+    domain: person
+    architecture: osnet_x0_25
+    backend: openvino_ir
+    weights: models/reid/osnet_x0_25_int8.xml
+    trained_on: MSMT17
+    licence: MIT (OSNet); ONNX export by anriha
+    status: ready
+    notes: 'INT8 version of osnet_x0_25, quantized on this machine with NNCF using
+      600 person crops from your videos. Mean cosine to the original embedding: 0.9731.'
+    category: generated
+    quantized_from: osnet_x0_25
+    sha256: 1a534a353cc37204cb001960b136355f8368fd56d7339d73083c0b96f8469fef
+    size_mb: 1.9

@@ -28,9 +28,13 @@ class OsnetOnnxReID:
     and crops of many tracks are embedded together in one call.
     """
 
-    def __init__(self, weights, input_hw=(256, 128), threads=0, device="cpu", precision="f16"):
+    def __init__(self, weights, input_hw=(256, 128), threads=0, device="cpu", precision="f16",
+                 input_format="imagenet_rgb"):
         self.runner = ModelRunner(weights, device=device, threads=threads,
                                   flexible_batch=True, precision=precision)
+        # imagenet_rgb: RGB, /255, ImageNet mean/std (OSNet exports).
+        # bgr255: raw BGR 0-255, normalisation built into the model (Intel OMZ).
+        self.input_format = input_format
         declared = self.runner.declared or [None, 3, None, None]
         self.height = declared[2] if len(declared) > 2 and declared[2] else input_hw[0]
         self.width = declared[3] if len(declared) > 3 and declared[3] else input_hw[1]
@@ -44,6 +48,9 @@ class OsnetOnnxReID:
 
     def _preprocess(self, crops):
         """Crops -> one NCHW float32 tensor (resize, BGR->RGB, ImageNet norm)."""
+        if self.input_format == "bgr255":
+            return cv2.dnn.blobFromImages(crops, scalefactor=1.0, size=(self.width, self.height),
+                                          swapRB=False)
         blob = cv2.dnn.blobFromImages(crops, scalefactor=1.0 / 255.0,
                                       size=(self.width, self.height), swapRB=True)
         blob -= IMAGENET_MEAN.reshape(1, 3, 1, 1)
@@ -177,4 +184,5 @@ def build_reid(entry, config, domain="person"):
     return OsnetOnnxReID(path, input_hw=tuple(size),
                          threads=config.get("reid_threads", config.get("threads", 0)),
                          device=config.get("device", "cpu"),
-                         precision=config.get("gpu_precision", "f16"))
+                         precision=config.get("gpu_precision", "f16"),
+                         input_format=entry.get("input_format", "imagenet_rgb"))

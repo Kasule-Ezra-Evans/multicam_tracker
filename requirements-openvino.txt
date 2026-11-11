@@ -1,5 +1,3 @@
-# OPTIONAL: OpenVINO / ONNX extras, needed only to convert and run the
-# Open Model Zoo vehicle-reid-0001 model (registry: vehicle_reid_0001).
-# The toolkit runs without these; that option shows as weights_missing.
-openvino
-openvino-dev
+# OPTIONAL: tools/quantize_models.py (INT8 models made on this machine).
+# The app itself needs only requirements.txt; openvino is already there.
+nncf==3.4.0

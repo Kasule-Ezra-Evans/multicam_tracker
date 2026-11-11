@@ -25,8 +25,14 @@ def _download_file(url, destination):
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(url, headers={"User-Agent": "multicam-tracker"})
-    with urllib.request.urlopen(request, timeout=300) as response, open(destination, "wb") as out:
-        shutil.copyfileobj(response, out)
+    with urllib.request.urlopen(request, timeout=300) as response:
+        head = response.read(512)
+        # Some model hosts answer a missing file with an HTML page and HTTP 200.
+        if head.lstrip()[:15].lower().startswith((b"<!doctype html", b"<html")):
+            raise ValueError(f"{url} returned a web page, not a model file")
+        with open(destination, "wb") as out:
+            out.write(head)
+            shutil.copyfileobj(response, out)
 
 
 def download_models(name=None, domain=None, all_models=False, force=False):
@@ -50,10 +56,13 @@ def download_models(name=None, domain=None, all_models=False, force=False):
             results.append({"name": entry["name"], "status": "have", "detail": str(path)})
             continue
         if not path:
-            path = MODELS_DIR / entry["type"] / f"{entry['name']}.onnx"
-            entry["weights"] = str(path.relative_to(PROJECT_ROOT))
+            path = MODELS_DIR / entry["type"] / f"{entry['name']}{Path(url).suffix or '.onnx'}"
+            entry["weights"] = str(path.relative_to(PROJECT_ROOT)).replace("\\", "/")
         try:
             _download_file(url, path)
+            if url.lower().endswith(".xml"):
+                # OpenVINO IR: the weights live in a .bin next to the .xml.
+                _download_file(url[:-4] + ".bin", path.with_suffix(".bin"))
             entry["status"] = entry.get("download_status", "ready")
             refresh_status(entry)
             results.append({"name": entry["name"], "status": "ok", "detail": str(path)})

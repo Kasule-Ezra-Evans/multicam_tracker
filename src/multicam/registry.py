@@ -67,16 +67,28 @@ def weights_path(entry):
     return path if path.is_absolute() else PROJECT_ROOT / path
 
 
+_SHA_CACHE = {}
+
+
 def sha256_of(path):
-    """SHA-256 of a file, or None when the file does not exist."""
+    """SHA-256 of a file, or None when the file does not exist.
+
+    Cached by (path, size, mtime): statuses are refreshed often and hashing a
+    200 MB detector every time made option/model listing slow.
+    """
     path = Path(path)
     if not path.exists():
         return None
+    stat = path.stat()
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    if key in _SHA_CACHE:
+        return _SHA_CACHE[key]
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
-    return digest.hexdigest()
+    _SHA_CACHE[key] = digest.hexdigest()
+    return _SHA_CACHE[key]
 
 
 def count_onnx_params(path):
@@ -103,12 +115,22 @@ def refresh_status(entry):
     the weights, not their presence). Only 'ready'/'bootstrap_synthetic' are
     downgraded to 'weights_missing' when their file is gone.
     """
-    if entry.get("status") == "not_installed":
-        return entry["status"]
     backend = entry.get("backend")
+    if entry.get("status") == "not_installed" and backend != "openvino_ir":
+        return entry["status"]
     if backend in ("builtin", "histogram", "rapidocr_onnx"):
         return entry["status"]  # no weight file required
     path = weights_path(entry)
+    if entry.get("backend") == "openvino_ir":
+        try:
+            import openvino  # noqa: F401
+        except Exception:
+            entry["status"] = "not_installed"
+            return entry["status"]
+        if entry.get("status") == "not_installed":
+            entry["status"] = "weights_missing"
+        if path is not None and not Path(path).with_suffix(".bin").exists():
+            path = None
     if path is not None and Path(path).exists():
         if entry.get("status") == "weights_missing":
             entry["status"] = entry.get("download_status", "ready")
