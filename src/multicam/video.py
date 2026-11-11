@@ -82,17 +82,67 @@ def open_capture(path, hw_decode="auto", threads=0):
     return cv2.VideoCapture(str(path)), False
 
 
+def pyav_available():
+    try:
+        import av  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def probe_keyframes(path, max_packets=1200):
+    """Median seconds between keyframes, read from packet headers (no decoding).
+
+    Returns None when PyAV is missing or too few keyframes are found.
+    """
+    try:
+        import av
+    except Exception:
+        return None
+    try:
+        with av.open(str(path)) as container:
+            stream = container.streams.video[0]
+            times = []
+            for count, packet in enumerate(container.demux(stream)):
+                if packet.is_keyframe and packet.pts is not None:
+                    times.append(float(packet.pts * stream.time_base))
+                if count >= max_packets:
+                    break
+    except Exception:
+        return None
+    if len(times) < 3:
+        return None
+    gaps = [b - a for a, b in zip(sorted(times), sorted(times)[1:]) if b > a]
+    return sorted(gaps)[len(gaps) // 2] if gaps else None
+
+
+def _hw_device_type():
+    import sys
+    return {"win32": "d3d11va", "darwin": "videotoolbox"}.get(sys.platform, "vaapi")
+
+
 class CameraReader:
     """Iterate one camera's frames at a target processed-frames-per-second.
 
+    Two decoding strategies:
+      keyframes - decode ONLY keyframes (I-frames) with PyAV, on the iGPU when
+                  possible. Each keyframe decodes on its own, so the 10-60
+                  frames between samples are never decoded (~14x less work on
+                  1080p60 with a keyframe every 0.25 s). Used when the file's
+                  keyframes are frequent enough for the requested rate.
+      frames    - decode every frame (OpenCV, iGPU hardware decoder when
+                  available) and keep the ones at the requested times.
+    decode_strategy: auto (keyframes when keyframe rate >= 0.75 x process_fps),
+    keyframes, or frames. ``effective_fps`` is the sampling rate really used.
+
     Yields dicts: camera_id, frame_index (original), timestamp (video seconds),
     global_timestamp (video seconds + start offset), frame (BGR), skipped
-    (number of frames grab-skipped since the previous yielded frame),
-    decode_ms (ALL reader time for this sample: skipped-frame grabs + the read).
+    (source frames not delivered since the previous sample), decode_ms (ALL
+    reader time for this sample).
     """
 
     def __init__(self, camera_id, path, process_fps, start_offset_seconds=0.0,
-                 hw_decode="auto", decoder_threads=0):
+                 hw_decode="auto", decoder_threads=0, decode_strategy="auto"):
         self.camera_id = camera_id
         self.path = str(path)
         self.process_fps = float(process_fps)
@@ -105,8 +155,77 @@ class CameraReader:
         self.duration = info["duration_seconds"]
         self.width = info["width"]
         self.height = info["height"]
+        strategy = str(decode_strategy or "auto").lower()
+        self.keyframe_interval = None
+        self.strategy = "frames"
+        if strategy in ("auto", "keyframes") and pyav_available():
+            self.keyframe_interval = probe_keyframes(self.path)
+            if self.keyframe_interval:
+                keyframe_rate = 1.0 / self.keyframe_interval
+                if strategy == "keyframes" or keyframe_rate >= 0.75 * self.process_fps:
+                    self.strategy = "keyframes"
+        if self.strategy == "keyframes":
+            self.effective_fps = min(self.process_fps, 1.0 / self.keyframe_interval)
+        else:
+            self.effective_fps = self.process_fps
 
     def __iter__(self):
+        if self.strategy == "keyframes":
+            yield from self._iter_keyframes()
+            return
+        yield from self._iter_frames()
+
+    def _iter_keyframes(self):
+        import time
+        import av
+        hwaccel = None
+        if str(self.hw_decode).lower() not in ("false", "off", "0", "none"):
+            try:
+                from av.codec.hwaccel import HWAccel
+                hwaccel = HWAccel(device_type=_hw_device_type(), allow_software_fallback=True)
+            except Exception:
+                hwaccel = None
+        try:
+            container = av.open(self.path, hwaccel=hwaccel) if hwaccel else av.open(self.path)
+        except Exception:
+            hwaccel = None
+            container = av.open(self.path)
+        self.hw_active = hwaccel is not None
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        stream.codec_context.skip_frame = "NONKEY"
+        base = stream.start_time or 0
+        interval = 1.0 / self.effective_fps
+        tolerance = 0.25 * interval
+        next_time = 0.0
+        last_index = -1
+        start = time.perf_counter()
+        try:
+            for frame in container.decode(stream):
+                if frame.pts is None:
+                    continue
+                position = float((frame.pts - base) * stream.time_base)
+                if position + tolerance < next_time:
+                    continue  # keyframes denser than requested: keep only some
+                image = _to_bgr(frame)
+                index = int(round(position * self.fps))
+                decode_ms = (time.perf_counter() - start) * 1000.0
+                yield {
+                    "camera_id": self.camera_id,
+                    "frame_index": index,
+                    "timestamp": position,
+                    "global_timestamp": position + self.start_offset,
+                    "frame": image,
+                    "skipped": max(0, index - last_index - 1),
+                    "decode_ms": decode_ms,
+                }
+                last_index = index
+                next_time = position + interval
+                start = time.perf_counter()
+        finally:
+            container.close()
+
+    def _iter_frames(self):
         import time
 
         capture, self.hw_active = open_capture(self.path, self.hw_decode, self.decoder_threads)
@@ -146,6 +265,16 @@ class CameraReader:
                 start = time.perf_counter()
         finally:
             capture.release()
+
+
+def _to_bgr(frame):
+    """PyAV frame -> BGR array, converting with OpenCV (faster than swscale)."""
+    name = frame.format.name
+    if name == "nv12":
+        return cv2.cvtColor(frame.to_ndarray(format="nv12"), cv2.COLOR_YUV2BGR_NV12)
+    if name in ("yuv420p", "yuvj420p"):
+        return cv2.cvtColor(frame.to_ndarray(format="yuv420p"), cv2.COLOR_YUV2BGR_I420)
+    return frame.to_ndarray(format="bgr24")
 
 
 _END = object()

@@ -61,8 +61,10 @@ class CsvBuffer:
         self._writer = None
 
     def add(self, row):
-        """Buffer one row (missing fields become empty strings)."""
-        self.rows.append({key: row.get(key, "") for key in self.fields})
+        """Buffer one row: a dict (missing fields -> "") or a sequence in field order."""
+        if isinstance(row, dict):
+            row = [row.get(key, "") for key in self.fields]
+        self.rows.append(row)
         if len(self.rows) >= self.chunk_rows:
             return self.flush()
         return 0.0
@@ -75,8 +77,8 @@ class CsvBuffer:
         if self._file is None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._file = open(self.path, "w", newline="", encoding="utf-8")
-            self._writer = csv.DictWriter(self._file, fieldnames=self.fields)
-            self._writer.writeheader()
+            self._writer = csv.writer(self._file)
+            self._writer.writerow(self.fields)
         self._writer.writerows(self.rows)
         self._file.flush()
         self.rows = []
@@ -87,7 +89,7 @@ class CsvBuffer:
         if self._file is None and not self.rows:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.path, "w", newline="", encoding="utf-8") as handle:
-                csv.DictWriter(handle, fieldnames=self.fields).writeheader()
+                csv.writer(handle).writerow(self.fields)
             return
         self.flush()
         if self._file is not None:
@@ -195,7 +197,7 @@ class RunLogger:
         kind = op[0]
         if kind in self._buffers:
             row = op[1]
-            if kind == "embedding" and isinstance(row.get("embedding"), np.ndarray):
+            if kind == "embedding" and isinstance(row, dict) and isinstance(row.get("embedding"), np.ndarray):
                 row = dict(row)
                 row["embedding"] = ";".join(f"{v:.6f}" for v in row["embedding"].tolist())
             self._buffers[kind].add(row)

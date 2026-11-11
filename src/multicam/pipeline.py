@@ -49,7 +49,9 @@ from .video import CameraReader, FrameFeed, MotionGate, merge_feeds
 from .runlog import RunLogger, STAGES
 from .sampler import SystemSampler
 from .manifest import build_manifest, write_manifest, set_seeds
-from .registry import load_registry, get_model, models_of_type, refresh_status
+from .registry import load_registry, get_model, models_of_type, refresh_status, weights_path
+from .placement import plan as plan_placement, accelerators
+from .onnx_backend import rect_shape
 
 PERSON_ID_START = 1
 CAR_ID_START = 1_000_000
@@ -123,11 +125,15 @@ def resolve_model_name(registry, name, model_type):
 class ReidWorker:
     """Background appearance/plate work so the analysis thread never blocks.
 
-    Jobs are processed strictly in submission order and results are returned
-    in that order. Person jobs waiting in the queue are embedded together in
-    one model call (crops of all their tracks), which is what makes Re-ID cheap.
-    With ``async_mode=False`` jobs run immediately on the caller's thread
-    (deterministic; used by tests/comparisons that need exact repeatability).
+    Jobs are processed strictly in submission order. Person jobs waiting in the
+    queue are embedded together in one model call (crops of all their tracks).
+
+    Reproducibility: the pipeline applies each job's result at a FIXED analysis
+    step (submission step + ``reid_apply_lag_frames``), waiting for it if it is
+    not ready yet. Results therefore never depend on how fast the worker or the
+    device happened to be: the same video + settings give the same identities
+    every run. ``async_mode=False`` runs jobs on the caller's thread at
+    submission (same results, no overlap; useful for debugging).
     """
 
     def __init__(self, pipeline, async_mode=True, max_tracks_per_batch=48):
@@ -135,10 +141,8 @@ class ReidWorker:
         self.async_mode = bool(async_mode)
         self.max_tracks = max(1, int(max_tracks_per_batch))
         self.inbox = queue.Queue()
-        self.outbox = queue.Queue()
         self.submitted = 0
         self.completed = 0
-        self.delivered = 0
         self.error = None
         self._thread = None
         if self.async_mode:
@@ -147,15 +151,20 @@ class ReidWorker:
 
     def submit(self, job):
         job["submitted"] = time.perf_counter()
+        job["done"] = threading.Event()
         self.submitted += 1
         if self.async_mode:
             self.inbox.put(job)
         else:
-            self._process([job])
-            self.outbox.put(job)
+            self._run([job])
 
     def backlog(self):
         return self.submitted - self.completed
+
+    def wait(self, job, timeout=600):
+        """Block until a job is finished (it may already be)."""
+        if not job["done"].wait(timeout):
+            job.setdefault("error", "Re-ID worker timed out")
 
     def _loop(self):
         while True:
@@ -175,16 +184,21 @@ class ReidWorker:
                     break
                 jobs.append(extra)
                 tracks += len(extra.get("tracks", [])) or 1
-            try:
-                self._process(jobs)
-            except Exception as error:
-                self.error = error
-                for item in jobs:
-                    item.setdefault("error", str(error))
-            for item in jobs:
-                self.outbox.put(item)
+            self._run(jobs)
             if stop:
                 return
+
+    def _run(self, jobs):
+        try:
+            self._process(jobs)
+        except Exception as error:
+            self.error = error
+            for item in jobs:
+                item.setdefault("error", str(error))
+        for item in jobs:
+            item["total_ms"] = (time.perf_counter() - item["submitted"]) * 1000.0
+            self.completed += 1
+            item["done"].set()
 
     def _process(self, jobs):
         pipeline = self.pipeline
@@ -220,31 +234,6 @@ class ReidWorker:
                                                  timings=timings)
                 job["plate_detect_ms"] = timings.get("plate_detect_ms", 0.0)
                 job["ocr_ms"] = timings.get("ocr_ms", 0.0)
-        for job in jobs:
-            job["total_ms"] = (time.perf_counter() - job["submitted"]) * 1000.0
-            self.completed += 1
-
-    def poll(self):
-        """Finished jobs, oldest first (non-blocking)."""
-        done = []
-        while True:
-            try:
-                done.append(self.outbox.get_nowait())
-            except queue.Empty:
-                self.delivered += len(done)
-                return done
-
-    def drain(self):
-        """Block until every submitted job is finished; return them in order."""
-        done = []
-        while self.delivered + len(done) < self.submitted:
-            try:
-                done.append(self.outbox.get(timeout=0.5))
-            except queue.Empty:
-                if not self.async_mode or self._thread is None or not self._thread.is_alive():
-                    break
-        self.delivered += len(done)
-        return done + self.poll()
 
     def close(self):
         if self.async_mode and self._thread is not None:
@@ -286,15 +275,14 @@ class Pipeline:
         config = self.config
         cameras = max(1, len(self.cameras))
         budget = compute_core_budget()
-        runtime, device = resolve_device(config["device"])
-        self.accelerated = runtime == "openvino" and device != "CPU"
+        self.core_budget = budget
+        # Provisional; finalised once the planner has chosen the detector device.
+        self.accelerated = bool(accelerators()) and config["device"] != "cpu"
         self.camera_workers = resolve_camera_workers(config.get("camera_workers", 0), cameras,
                                                      budget, self.accelerated)
         configured = int(config.get("threads", 0) or 0)
         if configured > 0:
             self.detector_threads = configured
-        elif self.accelerated:
-            self.detector_threads = 1
         else:
             self.detector_threads = 1 if self.camera_workers > 1 else max(1, budget - 2)
         self.reid_threads = max(1, min(4, budget // 3)) if configured <= 0 else configured
@@ -319,6 +307,7 @@ class Pipeline:
         self.tracker_name = resolve_model_name(registry, config.get("tracker"), "tracker")
         self.plate_detector_name = resolve_model_name(registry, config.get("plate_detector"), "plate_detector")
         self.ocr_name = resolve_model_name(registry, config.get("ocr"), "ocr")
+        self.placement = self._plan_devices()
 
         if "detector" in self.components:
             self.detector = self.components["detector"]
@@ -327,8 +316,14 @@ class Pipeline:
             if entry is None:
                 raise ValueError(f"Unknown detector '{self.detector_name}'.")
             self.detector = build_detector(entry, self._component_config(
-                threads=self.detector_threads, detector_concurrency=self.camera_workers))
+                threads=self.detector_threads, device=self._device_for("detector")))
 
+        # Worker count follows where the detector really ended up.
+        detector_device = getattr(self.detector, "device", "cpu") or "cpu"
+        self.accelerated = not detector_device.endswith("CPU") and detector_device != "cpu"
+        if int(self.config.get("camera_workers", 0) or 0) <= 0:
+            self.camera_workers = resolve_camera_workers(0, len(self.cameras), self.core_budget,
+                                                         self.accelerated)
         # Only the built-in ONNX detector is known to support concurrent calls.
         if not isinstance(self.detector, YoloOnnxDetector):
             self.camera_workers = 1
@@ -344,11 +339,13 @@ class Pipeline:
         reid_config = self._component_config(reid_threads=self.reid_threads)
         self.person_reid = self.components.get("person_reid")
         if self.person_reid is None and person_name:
-            self.person_reid = build_reid(get_model(registry, person_name, "reid", "person"), reid_config, "person")
+            self.person_reid = build_reid(get_model(registry, person_name, "reid", "person"),
+                                          dict(reid_config, device=self._device_for("person_reid")), "person")
         wants_vehicles = any(int(c) in VEHICLE_CLASSES for c in config.get("classes", [0, 2]))
         self.vehicle_reid = self.components.get("vehicle_reid")
         if self.vehicle_reid is None and vehicle_name and wants_vehicles and config.get("car_linking") != "plate":
-            self.vehicle_reid = build_reid(get_model(registry, vehicle_name, "reid", "vehicle"), reid_config, "vehicle")
+            self.vehicle_reid = build_reid(get_model(registry, vehicle_name, "reid", "vehicle"),
+                                           dict(reid_config, device=self._device_for("vehicle_reid")), "vehicle")
         self.person_reid_name = person_name
         self.vehicle_reid_name = vehicle_name if self.vehicle_reid is not None else None
 
@@ -358,7 +355,8 @@ class Pipeline:
             entry = get_model(registry, self.plate_detector_name, model_type="plate_detector")
             if entry and refresh_status(entry) == "ready":
                 try:
-                    self.plate_detector = build_plate_detector(entry, reid_config)
+                    self.plate_detector = build_plate_detector(
+                        entry, dict(reid_config, device=self._device_for("plate_detector")))
                 except FileNotFoundError:
                     self.plate_detector = None
         self.ocr = self.components.get("ocr") if plate_stage_enabled else None
@@ -387,6 +385,77 @@ class Pipeline:
         self.buffer_steps = max(1, int(round(config.get("track_buffer_seconds", 2.0)
                                              * config.get("process_fps", 10))))
         self._seed_targets()
+
+    def _status(self, message):
+        """Short status for the UI while the run prepares (e.g. first-time device tests)."""
+        self.status_message = message
+        if self.progress:
+            self._report(0, 1, info={"message": message})
+
+    def _device_for(self, role):
+        """Device name for build_* configs: cpu | gpu | npu."""
+        device = (self.placement.get("devices") or {}).get(role, "CPU")
+        return "cpu" if device == "CPU" else ("npu" if device == "NPU" else "gpu")
+
+    def _plan_devices(self):
+        """Choose CPU / iGPU / NPU for each model (see placement.py).
+
+        device=auto  measure and assign automatically (default; NPU only if present)
+        device=cpu   everything on the CPU (for "how much do accelerators help" tests)
+        device=gpu/npu  every model on that accelerator when present (experiments)
+        """
+        config = self.config
+        registry = self.registry
+        mode = config["device"]
+        roles = {}
+        process_fps = float(config.get("process_fps", 10))
+        wants_vehicles = any(int(c) in VEHICLE_CLASSES for c in config.get("classes", [0, 2]))
+        height, width = 1080, 1920
+        for camera in self.cameras:
+            try:
+                info = camera.get("info") or __import__("multicam.video", fromlist=["probe_video"]).probe_video(camera["path"])
+                height, width = int(info["height"]), int(info["width"])
+                break
+            except Exception:
+                continue
+        imgsz = int(config.get("imgsz", 640))
+
+        def add(role, entry, shape, calls_per_second):
+            if not entry or refresh_status(entry) != "ready":
+                return
+            if entry.get("backend", "onnx") not in ("onnx", "openvino_ir"):
+                return
+            path = weights_path(entry)
+            if path is not None and path.exists():
+                roles[role] = {"path": path, "shape": shape, "calls_per_second": calls_per_second}
+
+        if "detector" not in self.components:
+            shape = rect_shape(height, width, imgsz) if config.get("rect_inference", True) else (imgsz, imgsz)
+            add("detector", get_model(registry, self.detector_name, model_type="detector"),
+                [1, 3, *shape], process_fps * max(1, len(self.cameras)))
+        person = resolve_reid_name(registry, config.get("reid", "auto"), "person")
+        if "person_reid" not in self.components and person:
+            add("person_reid", get_model(registry, person, "reid", "person"), [8, 3, 256, 128], 2.0)
+        vehicle = resolve_reid_name(registry, config.get("vehicle_reid", "auto"), "vehicle")
+        if "vehicle_reid" not in self.components and vehicle and wants_vehicles:
+            add("vehicle_reid", get_model(registry, vehicle, "reid", "vehicle"), [8, 3, 256, 128], 0.5)
+        if "plate_detector" not in self.components and wants_vehicles and config.get("plate_stage_enabled", True):
+            add("plate_detector", get_model(registry, self.plate_detector_name, model_type="plate_detector"),
+                [1, 3, 640, 640], 1.0)
+        if not roles:
+            return {"mode": mode, "devices": {}, "timings_ms": {}, "busy": {}}
+        available = accelerators()
+        if mode == "cpu" or not available:
+            return {"mode": mode, "devices": {r: "CPU" for r in roles}, "timings_ms": {}, "busy": {},
+                    "accelerators": available}
+        if mode in ("gpu", "npu"):
+            wanted = next((d for d in available if d.startswith(mode.upper())), None) or "CPU"
+            return {"mode": mode, "devices": {r: wanted for r in roles}, "timings_ms": {}, "busy": {},
+                    "accelerators": available}
+        result = plan_placement(roles, progress=self._status)
+        result["mode"] = "auto"
+        result["accelerators"] = available
+        return result
 
     def _seed_targets(self):
         """Pre-load galleries with the people and cars the user clicked."""
@@ -424,6 +493,11 @@ class Pipeline:
             return getattr(component, "device", None) if component is not None else None
         return {
             "device_requested": self.config["device"],
+            "placement": (self.placement or {}).get("devices"),
+            "placement_timings_ms": (self.placement or {}).get("timings_ms"),
+            "accelerators_found": (self.placement or {}).get("accelerators"),
+            "person_id_timing": self.config.get("person_id_timing", "early"),
+            "reid_apply_lag_frames": int(self.config.get("reid_apply_lag_frames", 30)),
             "detector_device": where(self.detector) or "cpu",
             "person_reid_device": where(self.person_reid),
             "vehicle_reid_device": where(self.vehicle_reid),
@@ -485,16 +559,32 @@ class Pipeline:
         for track in tracks:
             track["pending"] = True
             groups.append([c["crop"] for c in track["keeper"].best()])
-        self.reid_worker.submit({"kind": "person", "tracks": tracks, "groups": groups,
-                                 "camera": camera_id, "now": now})
+        self._submit_job({"kind": "person", "tracks": tracks, "groups": groups,
+                          "camera": camera_id, "now": now})
 
     def _submit_car(self, track, now):
         if track["finalized"] or track["pending"]:
             return
         track["pending"] = True
-        self.reid_worker.submit({"kind": "car", "tracks": [track], "track": track,
-                                 "crops": track["keeper"].best(), "camera": track["camera"],
-                                 "now": now})
+        self._submit_job({"kind": "car", "tracks": [track], "track": track,
+                          "crops": track["keeper"].best(), "camera": track["camera"],
+                          "now": now})
+
+    def _submit_job(self, job):
+        job["due_step"] = self.step + self.reid_lag
+        self._pending.append(job)
+        self.reid_worker.submit(job)
+
+    def _apply_due(self, timings=None, flush=False):
+        """Apply finished Re-ID jobs whose step has come (all of them if flush)."""
+        while self._pending and (flush or self._pending[0]["due_step"] <= self.step):
+            job = self._pending.popleft()
+            if not job["done"].is_set():
+                start = time.perf_counter()
+                self.reid_worker.wait(job)
+                if timings is not None:
+                    timings["queue_wait"] += (time.perf_counter() - start) * 1000.0
+            self._apply_jobs([job], timings)
 
     def _apply_jobs(self, jobs, timings=None):
         """Apply finished Re-ID/plate jobs to the galleries (analysis thread)."""
@@ -700,6 +790,28 @@ class Pipeline:
         sampler.start()
         self.reid_worker = ReidWorker(self, async_mode=bool(config.get("reid_async", True)),
                                       max_tracks_per_batch=config.get("reid_batch_tracks", 48))
+        self._pending = deque()
+        self.reid_lag = max(0, int(config.get("reid_apply_lag_frames", 30)))
+        process_fps = config.get("process_fps", 10)
+        readers = [CameraReader(c["id"], c["path"], process_fps, c.get("start_offset_seconds", 0.0),
+                                hw_decode=config.get("hw_decode", "auto"),
+                                decoder_threads=self.decoder_threads,
+                                decode_strategy=config.get("decode_strategy", "auto"))
+                   for c in self.cameras]
+        # Time-based settings follow each camera's real sampling rate (keyframe
+        # decoding may sample e.g. 4 fps when 5 were requested).
+        self.camera_fps = {r.camera_id: r.effective_fps for r in readers}
+        buffer_seconds = float(config.get("track_buffer_seconds", 2.0))
+        self.buffer_steps_by_camera = {cid: max(1, int(round(buffer_seconds * fps)))
+                                       for cid, fps in self.camera_fps.items()}
+        if "tracker_factory" not in self.components:
+            for reader in readers:
+                if abs(reader.effective_fps - float(process_fps)) > 1e-6:
+                    self.trackers[reader.camera_id] = build_tracker(
+                        self.tracker_name, dict(config, process_fps=reader.effective_fps))
+        decode_info = {r.camera_id: {"strategy": r.strategy, "effective_fps": round(r.effective_fps, 3),
+                                     "keyframe_interval_seconds": r.keyframe_interval}
+                       for r in readers}
 
         for camera in self.cameras:
             if "info" not in camera:
@@ -707,15 +819,11 @@ class Pipeline:
                 camera["info"] = probe_video(camera["path"])
         manifest = build_manifest(config, self.cameras, self.registry, self._model_entries(), self.mode)
         manifest["analysis_name"] = self.analysis_name or self.run_dir.name
-        manifest["execution"] = self._execution_info()
+        manifest["execution"] = dict(self._execution_info(), decode=decode_info)
         manifest["hardware"] = hardware_summary()
         write_manifest(self.run_dir, manifest)
 
-        process_fps = config.get("process_fps", 10)
-        readers = [CameraReader(c["id"], c["path"], process_fps, c.get("start_offset_seconds", 0.0),
-                                hw_decode=config.get("hw_decode", "auto"),
-                                decoder_threads=self.decoder_threads) for c in self.cameras]
-        total_estimate = max(1, sum(r.duration * process_fps for r in readers))
+        total_estimate = max(1, sum(r.duration * r.effective_fps for r in readers))
         warmup = int(config.get("warmup_frames", 10))
         frame_scope = config.get("preprocessing", {}).get("scope", "crop") == "frame"
         crop_preprocess = not frame_scope and any(
@@ -747,7 +855,7 @@ class Pipeline:
 
                 # Results of background Re-ID/plate work, applied in order.
                 start = time.perf_counter()
-                self._apply_jobs(self.reid_worker.poll(), timings)
+                self._apply_due(timings)
                 matching_ms = (time.perf_counter() - start) * 1000
 
                 start = time.perf_counter()
@@ -773,14 +881,12 @@ class Pipeline:
                         if crop_preprocess:
                             crop, _ = apply_preprocessing(crop, config.get("preprocessing"))
                         track["keeper"].offer(crop, item["frame_index"], now, det["box"])
-                    self.logger.log_track({
-                        "camera": camera_id, "frame_index": item["frame_index"],
-                        "timestamp": round(now, 3), "class": track["class_name"],
-                        "track_key": track["track_key"],
-                        "x1": round(det["box"][0], 1), "y1": round(det["box"][1], 1),
-                        "x2": round(det["box"][2], 1), "y2": round(det["box"][3], 1),
-                        "global_id": track["global_id"] if track["global_id"] is not None else "",
-                    })
+                    box = det["box"]
+                    self.logger.log_track((
+                        camera_id, item["frame_index"], round(now, 3), track["class_name"],
+                        track["track_key"], round(box[0], 1), round(box[1], 1),
+                        round(box[2], 1), round(box[3], 1),
+                        track["global_id"] if track["global_id"] is not None else ""))
                 timings["crop_score"] = (time.perf_counter() - start) * 1000
 
                 start = time.perf_counter()
@@ -828,7 +934,7 @@ class Pipeline:
                 for track in list(tracks.values()):
                     if track["is_vehicle"]:
                         self._submit_car(track, final_now)
-            self._apply_jobs(self.reid_worker.drain())
+            self._apply_due(flush=True)
             self.reid_worker.close()
             for camera_id, tracks in self.active.items():
                 for track in tracks.values():
@@ -850,6 +956,7 @@ class Pipeline:
                  "ocr_engine": self.ocr_name if self.ocr else None,
                  "seeded_targets": len(self.targets),
                  "hw_decode_active": {r.camera_id: r.hw_active for r in readers},
+                 "decode": decode_info,
                  "reid_worker_error": str(self.reid_worker.error) if self.reid_worker.error else None,
                  **self._execution_info()}
         extra["device"] = extra["detector_device"]
@@ -887,9 +994,14 @@ class Pipeline:
         tracks = self.active[camera_id]
         camera_step = self.camera_steps[camera_id]
         min_frames = self.config.get("min_track_frames", 5)
-        ended = [t for t in tracks.values() if camera_step - t["last_seen_step"] > self.buffer_steps]
+        buffer_steps = self.buffer_steps_by_camera.get(camera_id, self.buffer_steps)
+        ended = [t for t in tracks.values() if camera_step - t["last_seen_step"] > buffer_steps]
+        # person_id_timing: "early" decides a person's ID after min_track_frames
+        # (fast to appear); "at_end" waits until the track ends and uses its best
+        # crops over the whole track (more evidence, IDs appear later).
+        early = self.config.get("person_id_timing", "early") != "at_end"
         newly_stable = [t for tid, t in tracks.items()
-                        if tid in seen_ids and not t["is_vehicle"] and not t["finalized"]
+                        if early and tid in seen_ids and not t["is_vehicle"] and not t["finalized"]
                         and not t["pending"] and t["frames_seen"] >= min_frames]
         ended_persons = [t for t in ended if not t["is_vehicle"] and not t["finalized"]
                          and not t["pending"]]
