@@ -203,6 +203,24 @@ def test_investigation_index_case_review_and_clip(tmp_path):
     assert clothing_colors(red_top) == ("red", "blue")
 
 
+def test_time_windows_and_zone_geometry(tmp_path):
+    import cv2
+    from multicam.video import CameraReader
+    from multicam.server.experimental import _points_inside
+    path = tmp_path / "v.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (64, 48))
+    for _ in range(200):
+        writer.write(np.zeros((48, 64, 3), np.uint8))
+    writer.release()
+    reader = CameraReader("c", path, 5, time_windows=[[2.0, 4.0], [12.0, 13.0]])
+    times = [round(item["timestamp"], 1) for item in reader]
+    assert times and all(2.0 <= t <= 4.0 or 12.0 <= t <= 13.0 for t in times)
+    assert any(t >= 12.0 for t in times)
+    square = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float)
+    inside = _points_inside(np.array([[0.5, 0.5], [1.5, 0.5], [0.2, 0.9]]), square)
+    assert inside.tolist() == [True, False, True]
+
+
 def test_async_and_sync_reid_give_same_identities(tmp_path):
     """Background Re-ID must not change who is matched to whom on the self-test."""
     import csv

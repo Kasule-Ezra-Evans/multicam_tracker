@@ -45,6 +45,8 @@ class Workspace:
         self.cameras = []
         self.targets = []
         self._component_cache = {}
+        self._select_cache = {}   # (camera, frame index, ...) -> detections of a clicked frame
+        self._frame_cache = {}    # (camera, frame index) -> decoded frame (hover then click)
         self._load()
 
     # ---------------- persistence ----------------
@@ -188,6 +190,7 @@ class Workspace:
         """Drop cached preview/selection models (frees threads and memory)."""
         with self.lock:
             self._component_cache.clear()
+            self._select_cache.clear()
         import gc
         gc.collect()
 
@@ -244,47 +247,151 @@ class Workspace:
         existing = [t["global_id"] for t in self.targets if t["kind"] == kind]
         return max(existing, default=start - 1) + 1
 
-    def select_target(self, camera_id, seconds, x, y, kind, config=None):
-        """Create a target from a click on a paused video frame.
+    # ---------------- selection detection (one frame, high quality) ----------------
+    SELECT_CLASSES = (0, 2, 3, 5, 7)
 
-        Detects objects on the frame, picks the box under the click of the
-        requested kind, embeds its appearance and (for cars) reads the plate.
-        Returns the target dict (including the embedding used to seed matching).
+    def get_select_detector(self, config):
+        """High-resolution detector used only for the single frame a user clicks.
+
+        The analysis may run at 480 px for speed; on a crowded 1080p frame that
+        finds about a third of the people. One frame at 1280 px costs ~0.1 s.
+        """
+        registry = load_registry()
+        name = resolve_model_name(registry, config.get("detector"), "detector")
+        imgsz = int(config.get("selection_imgsz", 1280))
+        conf = float(config.get("selection_conf", 0.15))
+        key = ("select_detector", name, imgsz, conf, config.get("device"))
+        entry = get_model(registry, name, model_type="detector")
+        select_config = dict(config, imgsz=imgsz, conf=conf, classes=list(self.SELECT_CLASSES))
+        return self._cached(key, lambda: build_detector(entry, select_config))
+
+    def frame_and_detections(self, camera, seconds, config=None):
+        """(frame, actual_seconds, frame_index, detections) at a time, cached."""
+        config = config or self.effective_config()
+        fps = float((camera.get("info") or {}).get("fps") or 25.0)
+        frame_key = (camera["id"], int(round(float(seconds) * fps)))
+        with self.lock:
+            hit = self._frame_cache.get(frame_key)
+        if hit is None:
+            hit = frame_at(camera["path"], seconds)  # exact frame: ~0.5 s, so cache it
+            if hit[0] is None:
+                raise ValueError("Could not read a frame at that time.")
+            with self.lock:
+                self._frame_cache[frame_key] = hit
+                while len(self._frame_cache) > 4:
+                    self._frame_cache.pop(next(iter(self._frame_cache)))
+        frame, actual, index = hit
+        key = (camera["id"], index, config.get("detector"), config.get("selection_imgsz", 1280))
+        with self.lock:
+            cached = self._select_cache.get(key)
+        if cached is None:
+            cached = self.get_select_detector(config).detect(frame)
+            with self.lock:
+                self._select_cache[key] = cached
+                while len(self._select_cache) > 16:
+                    self._select_cache.pop(next(iter(self._select_cache)))
+        return frame, actual, index, cached
+
+    def _zoom_detect(self, frame, x, y, config):
+        """Second look around the click: cut a window and detect at full detail."""
+        height, width = frame.shape[:2]
+        size = int(max(320, min(width, height) * 0.45))
+        x1 = int(min(max(0, x - size / 2), max(0, width - size)))
+        y1 = int(min(max(0, y - size / 2), max(0, height - size)))
+        window = frame[y1:y1 + size, x1:x1 + size]
+        detections = self.get_select_detector(config).detect(window)
+        for det in detections:
+            b = det["box"]
+            det["box"] = [b[0] + x1, b[1] + y1, b[2] + x1, b[3] + y1]
+        return detections
+
+    @staticmethod
+    def _pick(detections, x, y, wanted, near_px):
+        """Box under the click (closest centre wins in a crowd), else nearest nearby."""
+        inside = []
+        nearby = []
+        for d in detections:
+            if not wanted(d["cls"]):
+                continue
+            x1, y1, x2, y2 = d["box"]
+            cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                # normalised distance to the centre: the person actually clicked,
+                # not the big one standing behind
+                inside.append((abs(x - cx) / max(1.0, x2 - x1) + abs(y - cy) / max(1.0, y2 - y1), d))
+            else:
+                distance = float(np.hypot(cx - x, cy - y))
+                if distance < near_px:
+                    nearby.append((distance, d))
+        if inside:
+            return min(inside, key=lambda pair: pair[0])[1]
+        if nearby:
+            return min(nearby, key=lambda pair: pair[0])[1]
+        return None
+
+    def _analysis_visibility(self, frame, box, kind, config, camera):
+        """Would the analysis settings see this object? If not, which size would.
+
+        One detection at the analysis size (the cached preview detector), and
+        the suggested size from geometry: YOLO needs the object to be roughly
+        32+ px tall in its input picture.
+        """
+        wanted = (lambda cls: cls == 0) if kind == "person" else (lambda cls: cls in VEHICLE_CLASSES)
+        base = int(camera.get("imgsz") or config.get("imgsz", 640))
+        visible = any(wanted(d["cls"]) and _iou(d["box"], box) >= 0.4
+                      for d in self.get_detector(dict(config, imgsz=base)).detect(frame))
+        if visible:
+            return True, None
+        longest = max(frame.shape[:2])
+        height = max(1.0, box[3] - box[1])
+        for size in (640, 960, 1280):
+            if size > base and height * size / longest >= 32:
+                return False, size
+        return False, 1280
+
+    def select_target(self, camera_id, seconds, x, y, kind, config=None, box=None):
+        """Create a target from a click (or a hand-drawn box) on a paused frame.
+
+        1. exact frame on screen, high-resolution detection (cached per frame);
+        2. if nothing is under the click: zoomed second look around it;
+        3. if still nothing: the caller can send a hand-drawn ``box``.
+        Returns the target dict (including the embedding used to seed matching)
+        plus whether the analysis settings would see this object.
         """
         config = config or self.effective_config()
         camera = self.get_camera(camera_id)
         if camera is None:
             raise ValueError("Unknown camera. Upload a video first.")
-        frame, actual_time, frame_index = frame_at(camera["path"], seconds)
-        if frame is None:
-            raise ValueError("Could not read a frame at that time.")
-
-        detector = self.get_detector(config)
-        detections = detector.detect(frame)
         wanted = (lambda cls: cls == 0) if kind == "person" else (lambda cls: cls in VEHICLE_CLASSES)
-        containing = [d for d in detections if wanted(d["cls"])
-                      and d["box"][0] <= x <= d["box"][2] and d["box"][1] <= y <= d["box"][3]]
-        if containing:
-            chosen = max(containing, key=lambda d: d["conf"])
+        if box is not None:
+            frame, actual_time, frame_index = frame_at(camera["path"], seconds)
+            if frame is None:
+                raise ValueError("Could not read a frame at that time.")
+            height, width = frame.shape[:2]
+            bx1, by1, bx2, by2 = [float(v) for v in box]
+            bx1, bx2 = sorted((max(0.0, min(width - 1.0, bx1)), max(0.0, min(width - 1.0, bx2))))
+            by1, by2 = sorted((max(0.0, min(height - 1.0, by1)), max(0.0, min(height - 1.0, by2))))
+            if bx2 - bx1 < 8 or by2 - by1 < 8:
+                raise ValueError("The box is too small. Drag a box around the whole person or car.")
+            chosen = {"box": [bx1, by1, bx2, by2], "cls": 0 if kind == "person" else 2,
+                      "class_name": kind, "conf": 1.0}
+            how = "drawn"
         else:
-            # Fall back to the nearest box of the right kind within 60 px.
-            nearby = []
-            for d in detections:
-                if not wanted(d["cls"]):
-                    continue
-                cx = (d["box"][0] + d["box"][2]) / 2
-                cy = (d["box"][1] + d["box"][3]) / 2
-                distance = float(np.hypot(cx - x, cy - y))
-                if distance < 60:
-                    nearby.append((distance, d))
-            if not nearby:
+            frame, actual_time, frame_index, detections = self.frame_and_detections(camera, seconds, config)
+            near = 0.03 * frame.shape[1]
+            chosen = self._pick(detections, x, y, wanted, near)
+            how = "detected"
+            if chosen is None:
+                chosen = self._pick(self._zoom_detect(frame, x, y, config), x, y, wanted, near)
+                how = "zoomed"
+            if chosen is None:
                 raise ValueError(
-                    f"No {kind} found at that click. Pause on a clear frame and click "
-                    f"directly on the {kind}, or switch the person/car mode.")
-            chosen = min(nearby, key=lambda pair: pair[0])[1]
+                    f"No {kind} found at that spot, even zoomed in. Use “Draw a box” and drag a box "
+                    f"around the {kind} instead.")
 
         box = chosen["box"]
         crop = crop_box(frame, box)
+        visible, suggested = self._analysis_visibility(frame, box, kind, config, camera)
         domain = "person" if kind == "person" else "vehicle"
         reid = self.get_reid(config, domain)
         embedding = reid.embed_track([crop]) if reid is not None else None
@@ -292,9 +399,9 @@ class Workspace:
         plate_text, plate_info = None, {}
         if kind == "car":
             car_crops = [{"crop": crop}]
-            # Sample a few nearby frames to improve the plate read.
             plate_detector = self.get_plate_detector(config)
             ocr = self.get_ocr(config)
+            detector = self.get_select_detector(config)
             for delta in (-0.4, -0.2, 0.2, 0.4):
                 other, _, _ = frame_at(camera["path"], max(0.0, seconds + delta))
                 if other is None:
@@ -318,11 +425,22 @@ class Workspace:
             "embedding": embedding.tolist() if embedding is not None else None,
             "plate": plate_text, "plate_confidence": plate_info.get("confidence", 0.0),
             "class_name": chosen["class_name"], "conf": round(float(chosen["conf"]), 3),
+            "selected_by": how, "analysis_visible": visible, "suggested_imgsz": suggested,
         }
         with self.lock:
             self.targets.append(target)
             self.save()
         return target
+
+    def set_camera_imgsz(self, camera_id, imgsz):
+        """Per-camera detector picture size (None = use the global setting)."""
+        with self.lock:
+            camera = self.get_camera(camera_id)
+            if camera is None:
+                return None
+            camera["imgsz"] = int(imgsz) if imgsz else None
+            self.save()
+            return camera
 
     def delete_target(self, target_id):
         """Remove a clicked target and its thumbnail."""

@@ -105,17 +105,20 @@ def register(app, runs_dir, jobs):
                     "last": float(row["last_time"]), "matched_by": row["matched_by"],
                     "upper_color": row.get("upper_color", ""), "lower_color": row.get("lower_color", ""),
                     "thumb": f"/api/runs/{run_id}/thumb/{row['track_key']}"}
-        newest = [compact(r) for r in rows[-24:]]
         sightings = [compact(r) for r in rows if r["global_id"] in target_ids]
+        pictures = {}
+        if (run_dir / "live").exists():
+            for picture in (run_dir / "live").glob("*.jpg"):
+                pictures[picture.stem] = int(picture.stat().st_mtime_ns // 1_000_000)
         return {"status": job.get("status"), "progress": job.get("progress"), "name": job.get("name"),
-                "live": progress or job.get("live"), "since": total, "new_people": newest,
+                "live": progress or job.get("live"), "since": total, "identified": total,
                 "target_sightings": sightings, "targets": targets, "cameras": cameras,
-                "preview_cameras": sorted(p.stem for p in (run_dir / "live").glob("*.jpg"))
-                if (run_dir / "live").exists() else []}
+                "pictures": pictures}
 
-    @app.get("/api/runs/{run_id}/live-frame/{camera_id}")
-    def live_frame(run_id: str, camera_id: str):
-        path = run_dir_of(run_id) / "live" / f"{Path(camera_id).name}.jpg"
+    @app.get("/api/runs/{run_id}/live-frame/{name}")
+    def live_frame(run_id: str, name: str):
+        """A live picture: '<camera>' (selection visible) or '<camera>_overview'."""
+        path = run_dir_of(run_id) / "live" / f"{Path(name).name}.jpg"
         if not path.exists():
             raise HTTPException(404, "No picture yet")
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

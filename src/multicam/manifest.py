@@ -40,6 +40,7 @@ def build_manifest(config, cameras, registry, model_entries, mode=None):
             # can show clock times; None means "time into the clip".
             "recording_start": camera.get("recording_start"),
             "recording_start_source": camera.get("recording_start_source"),
+            "detector_imgsz": camera.get("imgsz"),  # per-camera override (None = global)
             **info,
         })
     models = []

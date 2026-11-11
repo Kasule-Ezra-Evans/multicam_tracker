@@ -69,6 +69,39 @@ python evaluate.py --run runs/<name> --ground-truth ground_truth
 python view.py                                  # opens the web replay viewer
 ```
 
+## Selecting people in crowds
+
+A click is checked on the **exact frame on screen** with a dedicated
+**high-resolution selection detector** (picture size 1280, confidence 0.15,
+about 0.1 s for one frame on the iGPU). The analysis may use 480 for speed;
+on a crowded 1080p plaza that size finds about a third of the people (13 of 36
+on our test frame). The selection detector finds all 36. If nothing is under
+the click, the app zooms into the area around it and looks again. If that
+also fails (people mostly hidden), **Draw a box** lets you drag a box around
+them. After selecting, the app checks whether the analysis settings would
+see this person. If not (too small or far away), it offers to raise the
+**detector picture size for that camera only** (step 1, camera card), so other
+cameras stay fast. Selected frames are cached, so hovering then clicking costs
+one decode.
+
+Analyses can be **paused and resumed** (step 4 or the live view). While
+paused, the camera readers and detectors stop by themselves (bounded queues),
+so the CPU and iGPU are free. Paused time is not counted in the speed figures.
+
+The live view **follows only your selection**. Cameras where a selected person
+is visible get a picture with a box on them only, about twice a second. A
+camera stays on screen for a few seconds after they leave it, so the view does
+not flicker. New pictures replace old ones only after they have fully
+downloaded, so nothing blinks. Other cameras get a plain overview every 15 s.
+
+**Experimental tools** (tick *Show experimental features* in step 3, advanced
+settings): head count over time per camera; zones drawn on a camera with
+who entered, for how long, and loitering flags; a floor-plan picture with the
+cameras placed on it and a case's route drawn as arrows; and **focused
+re-analysis**, which re-reads only the minutes around one person's sightings,
+in every camera, at more detail (e.g. 10 fps, size 960), seeded with their
+appearance.
+
 ## How click-to-track works
 
 A click is mapped to the detector box under the cursor on that frame. The crop

@@ -38,9 +38,10 @@ def _downscale(frame, width):
 class TargetRequest(BaseModel):
     camera_id: str
     time: float
-    x: float
-    y: float
+    x: float = 0.0
+    y: float = 0.0
     kind: str = "person"  # person | car
+    box: Optional[list] = None  # hand-drawn [x1, y1, x2, y2] when detection cannot find them
 
 
 class OffsetRequest(BaseModel):
@@ -127,6 +128,14 @@ def create_app(workspace=None):
             raise HTTPException(404, "Unknown camera")
         return camera
 
+    @app.put("/api/cameras/{camera_id}/imgsz")
+    def set_camera_imgsz(camera_id: str, request: dict = Body(...)):
+        """Detector picture size for this camera only (empty = global setting)."""
+        camera = workspace.set_camera_imgsz(camera_id, request.get("imgsz"))
+        if not camera:
+            raise HTTPException(404, "Unknown camera")
+        return camera
+
     @app.get("/api/cameras/{camera_id}/video")
     def camera_video(camera_id: str):
         camera = workspace.get_camera(camera_id)
@@ -152,13 +161,13 @@ def create_app(workspace=None):
         camera = workspace.get_camera(camera_id)
         if not camera:
             raise HTTPException(404, "Unknown camera")
-        frame, _, _ = frame_at(camera["path"], t)
-        if frame is None:
-            raise HTTPException(400, "Could not read frame")
-        detector = workspace.get_detector(workspace.effective_config())
+        try:
+            _, _, _, detections = workspace.frame_and_detections(camera, t)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
         return [{"box": [round(v, 1) for v in d["box"]], "cls": d["cls"],
                  "class_name": d["class_name"], "conf": round(d["conf"], 3)}
-                for d in detector.detect(frame)]
+                for d in detections]
 
     @app.get("/api/cameras/{camera_id}/thumb")
     def camera_thumb(camera_id: str):
@@ -181,7 +190,7 @@ def create_app(workspace=None):
             raise HTTPException(400, "kind must be 'person' or 'car'")
         try:
             target = workspace.select_target(request.camera_id, request.time,
-                                             request.x, request.y, request.kind)
+                                             request.x, request.y, request.kind, box=request.box)
         except ValueError as error:
             raise HTTPException(400, str(error))
         except FileNotFoundError as error:
@@ -278,6 +287,14 @@ def create_app(workspace=None):
         if not job:
             raise HTTPException(404, "Unknown run")
         return job
+
+    @app.post("/api/runs/{run_id}/pause")
+    def pause_run(run_id: str):
+        return {"ok": jobs.pause(run_id, True)}
+
+    @app.post("/api/runs/{run_id}/resume")
+    def resume_run(run_id: str):
+        return {"ok": jobs.pause(run_id, False)}
 
     @app.post("/api/runs/{run_id}/stop")
     def stop_run(run_id: str):
@@ -455,6 +472,8 @@ def create_app(workspace=None):
     # ---------------- investigation & evidence ----------------
     from .investigate import register as register_investigation
     register_investigation(app, RUNS_DIR, jobs)
+    from .experimental import register as register_experimental
+    register_experimental(app, RUNS_DIR, jobs, workspace)
 
     # ---------------- static frontend ----------------
     if WEB_DIR.exists():

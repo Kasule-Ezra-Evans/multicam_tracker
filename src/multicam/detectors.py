@@ -53,18 +53,23 @@ class YoloOnnxDetector:
     def device(self):
         return self.runner.description
 
-    def target_shape(self, height, width):
+    def target_shape(self, height, width, imgsz=None):
         """Model input (h, w) for a frame of this size."""
         if not self.runner.spatial_dynamic:
             return self.model_hw
+        size = int(imgsz or self.imgsz)
         if self.rect:
-            return rect_shape(height, width, self.imgsz)
-        return (self.imgsz, self.imgsz)
+            return rect_shape(height, width, size)
+        return (size, size)
 
-    def prepare(self, frame):
-        """Frame -> blob plus the geometry needed to map boxes back."""
+    def prepare(self, frame, imgsz=None):
+        """Frame -> blob plus the geometry needed to map boxes back.
+
+        ``imgsz`` overrides the picture size for this frame (per-camera size:
+        a wide, crowded camera can use 960 while the others stay at 480).
+        """
         height, width = frame.shape[:2]
-        padded, scale, (pad_w, pad_h) = letterbox(frame, self.target_shape(height, width))
+        padded, scale, (pad_w, pad_h) = letterbox(frame, self.target_shape(height, width, imgsz))
         return {"blob": to_blob(padded), "scale": scale, "pad": (pad_w, pad_h),
                 "size": (width, height), "image": padded}
 

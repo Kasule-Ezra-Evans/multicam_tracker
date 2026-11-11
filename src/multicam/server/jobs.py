@@ -54,15 +54,15 @@ class JobManager:
     def busy(self):
         """True when an analysis or comparison is running or queued."""
         with self.lock:
-            jobs_busy = any(j["status"] in ("running", "queued") for j in self.jobs.values())
+            jobs_busy = any(j["status"] in ("running", "queued", "paused") for j in self.jobs.values())
             compare_busy = any(c["status"] in ("running", "queued") for c in self.comparisons.values())
             return jobs_busy or compare_busy
 
-    def start_run(self, overrides=None, name=None):
+    def start_run(self, overrides=None, name=None, targets_override=None, cameras_override=None):
         """Snapshot the workspace and start a pipeline run in a background thread."""
         config = self.workspace.effective_config(overrides)
-        cameras = copy.deepcopy(self.workspace.cameras)
-        targets = copy.deepcopy(self.workspace.targets)
+        cameras = copy.deepcopy(cameras_override if cameras_override is not None else self.workspace.cameras)
+        targets = copy.deepcopy(targets_override if targets_override is not None else self.workspace.targets)
         if not cameras:
             raise ValueError("No cameras uploaded. Add at least one video first.")
         run_label = str(name or "").strip()
@@ -82,11 +82,12 @@ class JobManager:
             run_dir.mkdir(parents=True)
         run_id = run_dir.name
         cancel_event = threading.Event()
+        pause_event = threading.Event()
         job = {
             "id": run_id, "name": run_label, "status": "queued" if self.busy() else "running",
             "processed": 0, "total": 0, "progress": 0.0, "error": None,
             "summary": None, "run_dir": str(run_dir), "created": time.time(),
-            "cancel_event": cancel_event, "config": config,
+            "cancel_event": cancel_event, "pause_event": pause_event, "config": config,
             "cameras": [{"id": c["id"], "name": c["name"]} for c in cameras],
             "targets": len(targets), "live": None,
         }
@@ -126,7 +127,7 @@ class JobManager:
                 self.workspace.release_models()
                 pipeline = Pipeline(config, cameras, targets=targets, run_dir=run_dir,
                                     progress=progress, cancel_event=cancel_event,
-                                    analysis_name=run_label)
+                                    analysis_name=run_label, pause_event=pause_event)
                 summary = pipeline.run()
                 with self.lock:
                     job["summary"] = summary
@@ -147,7 +148,7 @@ class JobManager:
     def public_job(self, job):
         """Job metadata for the UI (no thread/event objects)."""
         return {key: value for key, value in job.items()
-                if key not in ("thread", "cancel_event", "config")}
+                if key not in ("thread", "cancel_event", "pause_event", "config")}
 
     def get(self, run_id):
         """Return a live job, or reconstruct status from a finished run folder."""
@@ -176,7 +177,7 @@ class JobManager:
 
         with self.lock:
             job = self.jobs.get(run_id)
-            if job and job["status"] in ("running", "queued"):
+            if job and job["status"] in ("running", "queued", "paused"):
                 raise ValueError("Wait for the analysis to finish before renaming it.")
             run_dir = Path(job["run_dir"]) if job else RUNS_DIR / run_id
             root = RUNS_DIR.resolve()
@@ -195,11 +196,26 @@ class JobManager:
                 job["name"] = label
         return {"id": run_id, "name": label}
 
-    def stop(self, run_id):
-        """Request cancellation of a running job."""
+    def pause(self, run_id, paused=True):
+        """Pause or resume a running analysis (resume continues where it stopped)."""
         with self.lock:
             job = self.jobs.get(run_id)
-            if job and job["status"] in ("running", "queued"):
+            if not job or job["status"] not in ("running", "paused"):
+                return False
+            if paused:
+                job["pause_event"].set()
+                job["status"] = "paused"
+            else:
+                job["pause_event"].clear()
+                job["status"] = "running"
+            return True
+
+    def stop(self, run_id):
+        """Request cancellation of a running (or paused) job."""
+        with self.lock:
+            job = self.jobs.get(run_id)
+            if job and job["status"] in ("running", "queued", "paused"):
+                job["pause_event"].clear()
                 job["cancel_event"].set()
                 if job["status"] == "queued":
                     job["status"] = "cancelled"

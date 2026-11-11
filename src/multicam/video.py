@@ -30,12 +30,49 @@ def probe_video(path):
     }
 
 
+def _frame_at_exact(path, seconds):
+    """Exact frame with PyAV: seek to the keyframe before, decode forward to it.
+
+    OpenCV's CAP_PROP_POS_FRAMES seek on H.264 with B-frames can land a few
+    frames off, so a click on a moving person was checked against a slightly
+    different picture than the one on screen.
+    """
+    import av
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        fps = float(stream.average_rate or stream.guessed_rate or 25.0)
+        base = stream.start_time or 0
+        index = max(0, int(round(seconds * fps)))
+        target = base + int(round(index / fps / stream.time_base))
+        half = int(round(0.5 / fps / stream.time_base))
+        container.seek(target, stream=stream, backward=True, any_frame=False)
+        chosen = None
+        for frame in container.decode(stream):
+            if frame.pts is None:
+                continue
+            chosen = frame
+            if frame.pts >= target - half:
+                break
+        if chosen is None:
+            return None, None, None
+        actual = float((chosen.pts - base) * stream.time_base)
+        return _to_bgr(chosen), actual, int(round(actual * fps))
+
+
 def frame_at(path, seconds):
     """Decode and return the frame at (or just after) a time in seconds.
 
     Returns (frame_bgr, actual_seconds, frame_index) or (None, None, None).
-    Used by the web UI when the user clicks an object in a paused video.
+    Used by the web UI when the user clicks an object in a paused video, so
+    it must be the exact frame on screen (PyAV when available).
     """
+    try:
+        result = _frame_at_exact(path, seconds)
+        if result[0] is not None:
+            return result
+    except Exception:
+        pass
     capture = cv2.VideoCapture(str(path))
     if not capture.isOpened():
         raise FileNotFoundError(f"Cannot open video: {path}")
@@ -173,7 +210,7 @@ class CameraReader:
     """
 
     def __init__(self, camera_id, path, process_fps, start_offset_seconds=0.0,
-                 hw_decode="auto", decoder_threads=0, decode_strategy="auto"):
+                 hw_decode="auto", decoder_threads=0, decode_strategy="auto", time_windows=None):
         self.camera_id = camera_id
         self.path = str(path)
         self.process_fps = float(process_fps)
@@ -186,7 +223,12 @@ class CameraReader:
         self.duration = info["duration_seconds"]
         self.width = info["width"]
         self.height = info["height"]
+        # Only these [start, end] global-time windows are read (focused re-analysis).
+        self.windows = sorted([max(0.0, float(a) - self.start_offset), float(b) - self.start_offset]
+                              for a, b in (time_windows or []) if float(b) - self.start_offset > 0)
         strategy = str(decode_strategy or "auto").lower()
+        if self.windows:
+            strategy = "frames"
         self.keyframe_interval = None
         self.strategy = "frames"
         if strategy in ("auto", "keyframes") and pyav_available():
@@ -267,9 +309,21 @@ class CameraReader:
         index = 0
         skipped = 0
         start = time.perf_counter()
+        windows = list(self.windows)
         try:
             while True:
                 position = index / self.fps
+                if windows:
+                    while windows and position > windows[0][1]:
+                        windows.pop(0)
+                    if not windows:
+                        break
+                    if position + 1.0 / self.fps < windows[0][0]:
+                        # jump to the next window instead of decoding the gap
+                        index = int(windows[0][0] * self.fps)
+                        capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+                        next_time = index / self.fps
+                        continue
                 if position + 1e-9 < next_time:
                     # Too early: advance without colour conversion.
                     if not capture.grab():
@@ -298,13 +352,34 @@ class CameraReader:
             capture.release()
 
 
+def _full_range(frame):
+    """True for full-range (JPEG, 0-255) YUV, common in CCTV/phone H.264."""
+    if frame.format.name.startswith("yuvj"):
+        return True
+    try:
+        return int(frame.color_range) == 2  # AVCOL_RANGE_JPEG
+    except Exception:
+        return False
+
+
 def _to_bgr(frame):
-    """PyAV frame -> BGR array, converting with OpenCV (faster than swscale)."""
+    """PyAV frame -> BGR array with OpenCV (about 3x faster than swscale).
+
+    OpenCV's YUV->BGR assumes limited range (16-235). Full-range sources are
+    first squeezed into limited range (two cheap linear ops), otherwise
+    pictures come out with stretched contrast - different from what the
+    browser shows and from the crops used when the user clicked.
+    """
     name = frame.format.name
-    if name == "nv12":
-        return cv2.cvtColor(frame.to_ndarray(format="nv12"), cv2.COLOR_YUV2BGR_NV12)
-    if name in ("yuv420p", "yuvj420p"):
-        return cv2.cvtColor(frame.to_ndarray(format="yuv420p"), cv2.COLOR_YUV2BGR_I420)
+    if name in ("nv12", "yuv420p", "yuvj420p"):
+        data = frame.to_ndarray(format="nv12" if name == "nv12" else "yuv420p")
+        if _full_range(frame):
+            height = frame.height
+            data = data.copy()
+            data[:height] = cv2.convertScaleAbs(data[:height], alpha=219.0 / 255.0, beta=16.0)
+            data[height:] = cv2.convertScaleAbs(data[height:], alpha=224.0 / 255.0, beta=128.0 * (1 - 224.0 / 255.0))
+        code = cv2.COLOR_YUV2BGR_NV12 if name == "nv12" else cv2.COLOR_YUV2BGR_I420
+        return cv2.cvtColor(data, code)
     return frame.to_ndarray(format="bgr24")
 
 

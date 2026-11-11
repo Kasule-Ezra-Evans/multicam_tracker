@@ -248,7 +248,8 @@ class Pipeline:
     """Run detection, tracking and cross-camera matching over several videos."""
 
     def __init__(self, config, cameras, targets=None, run_dir=None, registry=None,
-                 components=None, progress=None, cancel_event=None, analysis_name=None):
+                 components=None, progress=None, cancel_event=None, analysis_name=None,
+                 pause_event=None):
         self.config = dict(config)
         self.config["device"] = normalize_device(self.config.get("device", "auto"))
         self.cameras = cameras
@@ -258,7 +259,12 @@ class Pipeline:
         self.components = components or {}  # stub overrides for the self-test
         self.progress = progress
         self.cancel_event = cancel_event
+        self.pause_event = pause_event  # set = paused (see _wait_if_paused)
+        self.paused_seconds = 0.0
         self.analysis_name = analysis_name
+        # Live view follows only the people/cars the user selected.
+        self.target_gids = {t.get("global_id") for t in (targets or []) if t.get("global_id") is not None}
+        self._target_seen = {}   # camera -> (wall time, global time) of the last sighting
         self.mode = config.get("mode", "benchmark")
         self.topology = cpu_topology()
         self.cpu_cores = self.topology["physical"]
@@ -701,6 +707,7 @@ class Pipeline:
                  for c in self.cameras}
         can_prepare = isinstance(self.detector, YoloOnnxDetector)
         preprocessing = self.config.get("preprocessing")
+        sizes = {c["id"]: c.get("imgsz") for c in self.cameras}
 
         def prepare(item):
             start = time.perf_counter()
@@ -708,7 +715,7 @@ class Pipeline:
                 item["frame"], _ = apply_preprocessing(item["frame"], preprocessing)
             small = item["frame"]
             if can_prepare:
-                item["prepared"] = self.detector.prepare(item["frame"])
+                item["prepared"] = self.detector.prepare(item["frame"], sizes.get(item["camera_id"]))
                 # Motion is scored on the detector-sized image (e.g. 480x288),
                 # not the 1080p frame: same answer, a fraction of the work.
                 small = item["prepared"].pop("image", small)
@@ -804,7 +811,8 @@ class Pipeline:
         readers = [CameraReader(c["id"], c["path"], process_fps, c.get("start_offset_seconds", 0.0),
                                 hw_decode=config.get("hw_decode", "auto"),
                                 decoder_threads=self.decoder_threads,
-                                decode_strategy=config.get("decode_strategy", "auto"))
+                                decode_strategy=config.get("decode_strategy", "auto"),
+                                time_windows=config.get("time_windows"))
                    for c in self.cameras]
         # Time-based settings follow each camera's real sampling rate (keyframe
         # decoding may sample e.g. 4 fps when 5 were requested).
@@ -833,7 +841,8 @@ class Pipeline:
         self._save_targets()
         last_preview = {}
 
-        total_estimate = max(1, sum(r.duration * r.effective_fps for r in readers))
+        total_estimate = max(1, sum((sum(b - a for a, b in r.windows) if r.windows else r.duration)
+                                    * r.effective_fps for r in readers))
         warmup = int(config.get("warmup_frames", 10))
         frame_scope = config.get("preprocessing", {}).get("scope", "crop") == "frame"
         crop_preprocess = not frame_scope and any(
@@ -847,6 +856,10 @@ class Pipeline:
 
         try:
             for item, detections, detection_timings, gated in self._ordered_detections(merge_feeds(feeds)):
+                if self.cancel_event is not None and self.cancel_event.is_set():
+                    break
+                run_start += self._wait_if_paused(
+                    lambda: self._progress_info(watermark, readers, feeds, time.perf_counter() - run_start, gated_total))
                 if self.cancel_event is not None and self.cancel_event.is_set():
                     break
                 self.step += 1
@@ -902,10 +915,7 @@ class Pipeline:
                 start = time.perf_counter()
                 self._matching_step(camera_id, seen_ids, now)
                 timings["matching"] = matching_ms + (time.perf_counter() - start) * 1000
-                wall = time.perf_counter()
-                if wall - last_preview.get(camera_id, 0.0) >= 2.0:
-                    last_preview[camera_id] = wall
-                    self._write_preview(camera_id, frame, outputs)
+                self._live_preview(camera_id, frame, outputs, now, last_preview)
 
                 if self.mode == "inspection":
                     start = time.perf_counter()
@@ -928,7 +938,7 @@ class Pipeline:
                     self.logger.flush_all()
 
                 elapsed = time.perf_counter() - run_start
-                if elapsed - last_progress >= 1.0:
+                if elapsed - last_progress >= 0.5:
                     last_progress = elapsed
                     info = self._progress_info(watermark, readers, feeds, elapsed, gated_total)
                     self.logger.write_progress(info)
@@ -969,6 +979,7 @@ class Pipeline:
                  "plate_stage_enabled": self.plate_detector is not None,
                  "ocr_engine": self.ocr_name if self.ocr else None,
                  "seeded_targets": len(self.targets),
+                 "paused_seconds": round(self.paused_seconds, 1),
                  "hw_decode_active": {r.camera_id: r.hw_active for r in readers},
                  "decode": decode_info,
                  "reid_worker_error": str(self.reid_worker.error) if self.reid_worker.error else None,
@@ -1015,20 +1026,51 @@ class Pipeline:
         import json as _json
         (folder / "targets.json").write_text(_json.dumps(records), encoding="utf-8")
 
-    def _write_preview(self, camera_id, frame, outputs):
-        """Small live picture of one camera with its current boxes (every ~2 s)."""
-        scale = 480.0 / frame.shape[1]
-        small = cv2.resize(frame, (480, int(frame.shape[0] * scale)), interpolation=cv2.INTER_AREA)
+    def _live_preview(self, camera_id, frame, outputs, now, last_preview):
+        """Live pictures, focused on the selection.
+
+        A camera where a selected person/car is visible gets a 640 px picture
+        about twice a second with a box on THEM only. Other cameras get a plain
+        320 px picture every 15 s (no boxes). Far less work than boxing
+        everyone, and the live view stays calm.
+        """
         tracks = self.active[camera_id]
-        for det in outputs:
-            track = tracks.get(det["track_id"])
-            gid = track["global_id"] if track else None
+        mine = [det for det in outputs
+                if (tracks.get(det["track_id"]) or {}).get("global_id") in self.target_gids]
+        wall = time.perf_counter()
+        if mine:
+            self._target_seen[camera_id] = (wall, now)
+        interval = 0.5 if mine else 15.0
+        if wall - last_preview.get(camera_id, -1e9) < interval:
+            return
+        last_preview[camera_id] = wall
+        width = 640 if mine else 320
+        scale = width / frame.shape[1]
+        small = cv2.resize(frame, (width, int(frame.shape[0] * scale)), interpolation=cv2.INTER_AREA)
+        for det in mine:
+            gid = tracks[det["track_id"]]["global_id"]
             x1, y1, x2, y2 = [int(v * scale) for v in det["box"]]
-            color = self._id_color(gid)
-            cv2.rectangle(small, (x1, y1), (x2, y2), color, 2)
-            cv2.putText(small, f"#{gid}" if gid is not None else "...", (x1, max(12, y1 - 4)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
-        self.logger.save_image(self.run_dir / "live" / f"{camera_id}.jpg", small)
+            cv2.rectangle(small, (x1, y1), (x2, y2), (0, 165, 255), 3)
+            cv2.putText(small, f"#{gid}", (x1, max(16, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                        (0, 165, 255), 2, cv2.LINE_AA)
+        name = f"{camera_id}.jpg" if mine else f"{camera_id}_overview.jpg"
+        self.logger.save_image(self.run_dir / "live" / name, small)
+
+    def _wait_if_paused(self, progress_info):
+        """Block while paused. Readers and detectors stop by themselves (their
+        queues are bounded), so a paused analysis uses almost no CPU."""
+        if self.pause_event is None or not self.pause_event.is_set():
+            return 0.0
+        start = time.perf_counter()
+        self.logger.write_progress(dict(progress_info(), paused=True))
+        while self.pause_event.is_set():
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                break
+            time.sleep(0.2)
+        paused = time.perf_counter() - start
+        self.paused_seconds += paused
+        self.logger.wall_start += paused  # paused time does not count as analysis time
+        return paused
 
     def _report(self, processed, total, done=False, info=None):
         """Call the progress callback (older callbacks take no ``info``)."""
@@ -1052,6 +1094,12 @@ class Pipeline:
             "prefetch_depth": {f.reader.camera_id: f.depth() for f in feeds},
             "log_backlog": self.logger.pending(),
             "hw_decode_active": {r.camera_id: r.hw_active for r in readers},
+            "paused_seconds": round(self.paused_seconds, 1),
+            # Cameras where a selected person/car was seen in the last 3 s (live focus).
+            "target_cameras": {cam: {"seconds_ago": round(time.perf_counter() - wall, 1), "t": round(t, 2)}
+                               for cam, (wall, t) in self._target_seen.items()
+                               if time.perf_counter() - wall <= 3.0},
+            "target_last_seen": {cam: round(t, 2) for cam, (wall, t) in self._target_seen.items()},
         }
 
     def _matching_step(self, camera_id, seen_ids, now):

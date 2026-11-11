@@ -56,6 +56,7 @@ const Investigation = (() => {
     showTab("investigate");
     const root = $("tab-investigate");
     root.innerHTML = `
+      <div id="inv-experimental"></div>
       <div id="inv-targets"></div>
       <div id="inv-case" class="hidden"></div>
       <div id="inv-browser">
@@ -74,6 +75,7 @@ const Investigation = (() => {
     } catch (e) { $("inv-targets").innerHTML = loading(e.message); return; }
     renderFilters();
     loadPeople(true);
+    window.dispatchEvent(new CustomEvent("investigation:run", { detail: { run: runId, cameras: st.cameras } }));
   }
 
   /* ---------------- who you selected ---------------- */
@@ -231,6 +233,7 @@ const Investigation = (() => {
       <h4 class="mt-6 text-sm font-semibold">Seen together with (same camera, same time)</h4>
       <div id="case-companions" class="mt-2 flex flex-wrap gap-3"></div>
 
+      <div id="case-experimental"></div>
       <div class="card mt-6 text-xs text-taupe">Evidence: exported clips are fingerprinted (SHA-256) and listed in the case report.
         <button class="btn-ghost text-xs" id="case-hash">Compute source video fingerprints</button> <span id="case-hash-status"></span></div>`;
     $("case-back").onclick = closeCase;
@@ -243,6 +246,7 @@ const Investigation = (() => {
     $("case-hash").onclick = startHash;
     st.player = new FollowPlayer(c, gid);
     st.player.init();
+    window.dispatchEvent(new CustomEvent("investigation:case", { detail: { run: st.run, gid, case: c } }));
   }
   function closeCase() {
     if (st.player) st.player.stop();
@@ -502,68 +506,166 @@ const Investigation = (() => {
     }
   }
 
-  /* ---------------- live run view ---------------- */
-  const liveState = { run: null, since: 0, people: [], sightings: new Map(), timer: null };
+  /* ---------------- live run view (focused on the selection, no blinking) ---------------- */
+  const HOLD_SECONDS = 4;  // keep a camera on screen this long after the person leaves it
+  const liveState = { run: null, since: 0, sightings: new Map(), timer: null, versions: {}, shownAt: {}, urls: {} };
+
+  // Swap a picture only after the new one has fully downloaded: no blank frames.
+  async function swapPicture(img, runId, name, version) {
+    if (!img || liveState.versions[name] === version) return;
+    liveState.versions[name] = version;
+    try {
+      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/live-frame/${encodeURIComponent(name)}?v=${version}`);
+      if (!response.ok) return;
+      const url = URL.createObjectURL(await response.blob());
+      const old = liveState.urls[name];
+      img.src = url;
+      liveState.urls[name] = url;
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 2000);
+    } catch (e) { /* next tick retries */ }
+  }
+
   function live(runId, status) {
     const box = $("live-view");
     if (!box) return;
     if (liveState.run !== runId) {
       clearTimeout(liveState.timer);
-      Object.assign(liveState, { run: runId, since: 0, people: [], sightings: new Map() });
-      box.innerHTML = `<div class="card mt-4">
-          <div class="flex flex-wrap items-center gap-2"><p class="text-sm font-semibold">Live view</p><span id="live-status" class="text-xs text-taupe"></span></div>
-          <div id="live-progress" class="mt-3" style="${GRID(200)}"></div>
+      Object.values(liveState.urls).forEach((u) => URL.revokeObjectURL(u));
+      Object.assign(liveState, { run: runId, since: 0, sightings: new Map(), versions: {}, shownAt: {}, urls: {} });
+      box.innerHTML = `
+        <div class="card mt-4">
+          <div class="flex flex-wrap items-center gap-3">
+            <p class="text-sm font-semibold">Live view</p>
+            <span id="live-status" class="text-xs text-taupe"></span>
+            <button id="live-pause" class="btn-ghost ml-auto text-xs">❚❚ Pause analysis</button>
+          </div>
+          <div id="live-progress" class="mt-3" style="${GRID(170)}"></div>
         </div>
-        <div class="mt-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px">
-          <div class="card"><p class="text-sm font-semibold">Your selection — latest sightings</p><div id="live-targets" class="mt-2 flex flex-wrap gap-2"></div></div>
-          <div class="card"><p class="text-sm font-semibold">Just identified</p><div id="live-people" class="mt-2 flex flex-wrap gap-2"></div></div>
+        <div class="card mt-4">
+          <p class="text-sm font-semibold">Following your selection</p>
+          <p id="live-focus-note" class="text-xs text-taupe"></p>
+          <div id="live-focus" class="mt-2" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px"></div>
+          <p class="mt-3 text-xs font-semibold">Sightings so far</p>
+          <div id="live-targets" class="mt-1 flex gap-2" style="overflow-x:auto;padding-bottom:4px"></div>
         </div>
-        <div class="card mt-4"><p class="text-sm font-semibold">What the cameras show now (updates every few seconds)</p>
-          <div id="live-previews" class="mt-2" style="${GRID(240)}"></div></div>`;
+        <details class="card mt-4"><summary class="cursor-pointer text-sm font-semibold">All cameras (overview, every 15 s)</summary>
+          <div id="live-overview" class="mt-2" style="${GRID(200)}"></div></details>`;
+      $("live-pause").onclick = async () => {
+        const paused = $("live-pause").dataset.paused === "true";
+        await jsonPost(`/api/runs/${encodeURIComponent(liveState.run)}/${paused ? "resume" : "pause"}`, {});
+        clearTimeout(liveState.timer); liveState.timer = null;
+        if (!liveState.busy) tickLive();
+      };
     }
     box.classList.remove("hidden");
-    if (status === "running" || status === "queued") { clearTimeout(liveState.timer); tickLive(); }
+    if (["running", "queued", "paused"].includes(status) && !liveState.timer && !liveState.busy) tickLive();
   }
+
+  function focusPane(holder, camId, title) {
+    let pane = holder.querySelector(`[data-cam="${CSS.escape(camId)}"]`);
+    if (!pane) {
+      pane = document.createElement("figure");
+      pane.dataset.cam = camId;
+      pane.className = "text-xs text-taupe";
+      pane.innerHTML = `<img alt="" style="width:100%;border-radius:8px;background:#111;aspect-ratio:16/9;object-fit:contain"><figcaption></figcaption>`;
+      holder.appendChild(pane);
+    }
+    pane.querySelector("figcaption").textContent = title;
+    return pane.querySelector("img");
+  }
+
   async function tickLive() {
     const runId = liveState.run;
+    liveState.timer = null;
+    liveState.busy = true;
     let d;
-    try { d = await api(`/api/runs/${encodeURIComponent(runId)}/live?since=${liveState.since}`); } catch (e) { return; }
+    try { d = await api(`/api/runs/${encodeURIComponent(runId)}/live?since=${liveState.since}`); }
+    catch (e) { liveState.busy = false; liveState.timer = setTimeout(tickLive, 3000); return; }
+    liveState.busy = false;
     if (runId !== liveState.run) return;
     liveState.since = d.since;
     const cams = d.cameras || {};
     const lv = d.live || {};
-    $("live-status").textContent = d.status === "queued" ? "waiting for the analysis ahead of it…"
-      : lv.message && !lv.frames_per_second ? lv.message
-      : lv.timeline_speed ? `${lv.timeline_speed.toFixed(2)}× real time · ${(lv.frames_per_second || 0).toFixed(1)} frames/s` : "starting…";
-    const marks = lv.watermark_seconds || {}, durs = lv.duration_seconds || {};
-    $("live-progress").innerHTML = Object.keys(durs).map((cid) => {
-      const pct = Math.min(100, (100 * (marks[cid] || 0)) / (durs[cid] || 1));
-      return `<div class="text-xs"><div class="flex justify-between"><span>${esc(cams[cid]?.name || cid)}</span><span class="text-taupe">${pct.toFixed(0)}%</span></div>
-        <div class="mt-1 h-2 overflow-hidden rounded-full bg-line"><div class="h-full bg-caramel" style="width:${pct}%"></div></div></div>`;
-    }).join("");
     const camOf = (cid) => ({ ...(cams[cid] || {}), offset: cams[cid]?.offset || 0 });
-    d.new_people.forEach((p) => liveState.people.unshift(p));
-    liveState.people = liveState.people.slice(0, 18);
-    $("live-people").innerHTML = liveState.people.map((p) => `<figure class="text-center text-xs" style="width:84px">
-      <img src="${p.thumb}" alt="" loading="lazy" style="height:96px;width:84px;object-fit:contain;background:#f6f1ea;border-radius:6px">
-      <figcaption>#${esc(p.global_id)}<br><span class="text-taupe">${esc(cams[p.camera]?.name || p.camera)}</span></figcaption></figure>`).join("")
-      || '<p class="text-xs text-taupe">Nobody identified yet.</p>';
-    d.target_sightings.forEach((s) => liveState.sightings.set(s.track_key, s));
-    const targetCrops = Object.fromEntries((d.targets || []).map((t) => [String(t.global_id), `/api/runs/${encodeURIComponent(runId)}/target-image/${t.id}/crop`]));
-    const sightings = [...liveState.sightings.values()].sort((a, b) => b.first - a.first).slice(0, 12);
-    $("live-targets").innerHTML = !(d.targets || []).length ? '<p class="text-xs text-taupe">No selection was made before this analysis.</p>'
-      : sightings.length ? sightings.map((s) => `<figure class="text-center text-xs" style="width:96px">
-          <img src="${s.thumb}" alt="" style="height:100px;width:96px;object-fit:contain;background:#f6f1ea;border-radius:6px">
-          <figcaption>#${esc(s.global_id)} · ${esc(cams[s.camera]?.name || s.camera)}<br><span class="text-taupe">${esc(clock(camOf(s.camera), s.first))}</span></figcaption></figure>`).join("")
-      : `<div class="flex items-center gap-2 text-xs text-taupe">${Object.values(targetCrops).map((u) => `<img src="${u}" style="height:80px;border-radius:6px">`).join("")} Not seen yet…</div>`;
-    const stamp = Date.now();
-    $("live-previews").innerHTML = (d.preview_cameras || []).map((cid) => `<figure class="text-xs text-taupe">
-      <img src="/api/runs/${encodeURIComponent(runId)}/live-frame/${encodeURIComponent(cid)}?ts=${stamp}" alt="" style="width:100%;border-radius:6px;background:#000">
-      <figcaption>${esc(cams[cid]?.name || cid)}</figcaption></figure>`).join("");
-    if (d.status === "running" || d.status === "queued") liveState.timer = setTimeout(tickLive, 2500);
-    else $("live-status").textContent = d.status === "done" ? "finished" : d.status || "";
+    const paused = d.status === "paused";
+    $("live-pause").dataset.paused = paused;
+    $("live-pause").textContent = paused ? "▶ Resume analysis" : "❚❚ Pause analysis";
+    $("live-pause").classList.toggle("hidden", !["running", "paused"].includes(d.status));
+    $("live-status").textContent = paused ? "paused — nothing is being analysed until you resume"
+      : d.status === "queued" ? "waiting for the analysis ahead of it…"
+      : lv.message && !lv.frames_per_second ? lv.message
+      : lv.timeline_speed ? `${lv.timeline_speed.toFixed(2)}× real time · ${d.identified} people & cars identified so far` : "starting…";
+
+    // Progress bars: update widths in place (no re-render, no flicker).
+    const marks = lv.watermark_seconds || {}, durs = lv.duration_seconds || {};
+    const progress = $("live-progress");
+    Object.keys(durs).forEach((cid) => {
+      let row = progress.querySelector(`[data-cam="${CSS.escape(cid)}"]`);
+      if (!row) {
+        row = document.createElement("div");
+        row.dataset.cam = cid; row.className = "text-xs";
+        row.innerHTML = `<div class="flex justify-between"><span>${esc(cams[cid]?.name || cid)}</span><span class="pct text-taupe"></span></div>
+          <div class="mt-1 h-2 overflow-hidden rounded-full bg-line"><div class="bar h-full bg-caramel" style="width:0;transition:width .8s linear"></div></div>`;
+        progress.appendChild(row);
+      }
+      const pct = Math.min(100, (100 * (marks[cid] || 0)) / (durs[cid] || 1));
+      row.querySelector(".bar").style.width = pct + "%";
+      row.querySelector(".pct").textContent = pct.toFixed(0) + "%";
+    });
+
+    // Focus panes: cameras where the selection is visible now (held a few seconds).
+    const pictures = d.pictures || {};
+    const now = Date.now() / 1000;
+    Object.keys(lv.target_cameras || {}).forEach((cid) => { liveState.shownAt[cid] = now; });
+    const focus = $("live-focus");
+    const keep = Object.keys(liveState.shownAt).filter((cid) => now - liveState.shownAt[cid] <= HOLD_SECONDS && pictures[cid]);
+    [...focus.children].forEach((child) => { if (!keep.includes(child.dataset.cam)) child.remove(); });
+    keep.forEach((cid) => {
+      const seen = (lv.target_last_seen || {})[cid];
+      const img = focusPane(focus, cid, `${cams[cid]?.name || cid}${seen != null ? " · " + clock(camOf(cid), seen) : ""}`);
+      swapPicture(img, runId, cid, pictures[cid]);
+    });
+    const hasTargets = (d.targets || []).length > 0;
+    if (!hasTargets) {
+      $("live-focus-note").textContent = "Nobody was selected before this analysis. Select people in step 2 to follow them live; the overview below shows the cameras.";
+    } else if (!keep.length) {
+      const last = Object.entries(lv.target_last_seen || {}).sort((a, b) => b[1] - a[1])[0];
+      $("live-focus-note").textContent = last ? `Not in view right now. Last seen in ${cams[last[0]]?.name || last[0]} at ${clock(camOf(last[0]), last[1])}.`
+        : "Not seen yet — the selected person appears here as soon as the analysis finds them.";
+    } else {
+      $("live-focus-note").textContent = "Only your selection is boxed.";
+    }
+
+    // Sightings strip: append new ones only.
+    const strip = $("live-targets");
+    d.target_sightings.forEach((s) => {
+      if (liveState.sightings.has(s.track_key)) return;
+      liveState.sightings.set(s.track_key, s);
+      const fig = document.createElement("figure");
+      fig.className = "text-center text-xs"; fig.style.cssText = "flex:0 0 96px";
+      fig.innerHTML = `<img src="${s.thumb}" alt="" style="height:100px;width:96px;object-fit:contain;background:#f6f1ea;border-radius:6px">
+        <figcaption>#${esc(s.global_id)} · ${esc(cams[s.camera]?.name || s.camera)}<br><span class="text-taupe">${esc(clock(camOf(s.camera), s.first))}</span></figcaption>`;
+      strip.prepend(fig);
+    });
+    if (!strip.children.length) strip.innerHTML = hasTargets ? '<p class="text-xs text-taupe">None yet.</p>' : "";
+    else strip.querySelector("p")?.remove();
+
+    // Overview: plain pictures every 15 s, only when the section is open.
+    const overview = $("live-overview");
+    if (overview.closest("details").open) {
+      Object.keys(pictures).filter((n) => n.endsWith("_overview")).sort().forEach((name) => {
+        const cid = name.slice(0, -"_overview".length);
+        swapPicture(focusPane(overview, cid, cams[cid]?.name || cid), runId, name, pictures[name]);
+      });
+    }
+
+    if (["running", "queued", "paused"].includes(d.status)) liveState.timer = setTimeout(tickLive, paused ? 2000 : 1000);
+    else {
+      $("live-status").textContent = d.status === "done" ? "finished — open the results for the full case" : d.status || "";
+      $("live-pause").classList.add("hidden");
+    }
   }
 
-  return { open, openCase, live, showTab };
+  return { open, openCase, live, showTab, clock, camName: (id) => camName(id), state: st };
 })();
 window.Investigation = Investigation;

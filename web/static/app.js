@@ -187,6 +187,13 @@ async function refreshCameras() {
         Start offset (s)
         <input type="number" step="0.1" value="${camera.start_offset_seconds}" data-offset="${camera.id}" class="input mt-1 text-xs">
       </label>
+      <label class="tip mt-2 block text-xs text-taupe" data-tip="Picture size the detector uses for this camera. Larger finds small or far-away people in crowds but is slower for this camera only. Automatic uses the size from the analysis settings.">
+        Detector picture size
+        <select data-imgsz="${camera.id}" class="input mt-1 text-xs">
+          ${[["", "Automatic (analysis setting)"], ["640", "640"], ["960", "960 (crowds, far away)"], ["1280", "1280 (very small people; slow)"]]
+            .map(([v, t]) => `<option value="${v}" ${String(camera.imgsz || "") === v ? "selected" : ""}>${t}</option>`).join("")}
+        </select>
+      </label>
       <label class="tip mt-2 block text-xs text-taupe" data-tip="Real date and time of this video's first frame, so results show clock times. Filled in automatically when the file says it; otherwise type it, or leave empty to show time into the clip.">
         Recording started at ${camera.recording_start_source === "metadata" ? "(from the file)" : camera.recording_start ? "(typed)" : "(unknown: clip time is used)"}
         <input type="datetime-local" step="1" value="${(camera.recording_start || "").slice(0, 19)}" data-start="${camera.id}" class="input mt-1 text-xs">
@@ -200,6 +207,10 @@ async function refreshCameras() {
   list.querySelectorAll("[data-offset]").forEach((i) => i.addEventListener("change", async () => {
     await jsonPost(`/api/cameras/${i.dataset.offset}/offset`, { offset: Number(i.value) }, "PUT");
     toast("Offset saved");
+  }));
+  list.querySelectorAll("select[data-imgsz]").forEach((i) => i.addEventListener("change", async () => {
+    await jsonPost(`/api/cameras/${i.dataset.imgsz}/imgsz`, { imgsz: i.value ? Number(i.value) : null }, "PUT");
+    toast("Picture size saved for this camera");
   }));
   list.querySelectorAll("[data-start]").forEach((i) => i.addEventListener("change", async () => {
     try {
@@ -279,25 +290,81 @@ $("sel-play").addEventListener("click", () => {
 });
 setInterval(syncSelectButton, 500);  // also follows the video stopping at its end
 $("sel-seek").addEventListener("input", () => selectPlayer && selectPlayer.pause() || selectPlayer.setTime((Number($("sel-seek").value) / 1000) * selectPlayer.duration));
-$("play-canvas").addEventListener("click", async (event) => {
-  if (!selectPlayer) return;
-  if (selectPlayer.playing) { toast("Pause first, then click the person or car", "error"); return; }
-  const rect = $("play-canvas").getBoundingClientRect();
-  const w = $("play-canvas").width, h = $("play-canvas").height;
-  const x = (event.clientX - rect.left) / rect.width * w;
-  const y = (event.clientY - rect.top) / rect.height * h;
+let drawMode = false, drawStart = null, drawBox = null;
+function setDrawMode(on) {
+  drawMode = on;
+  const b = $("draw-box-btn");
+  if (b) { b.className = on ? "btn-primary text-xs" : "btn-ghost text-xs"; b.textContent = on ? "✎ Drawing: drag around them" : "✎ Draw a box instead"; }
+  $("play-canvas").style.cursor = on ? "crosshair" : "";
+}
+function visibilityAdvice(target, camera) {
+  if (target.analysis_visible !== false) return "";
+  return `<span class="badge-warn">Small or far away</span> The analysis at its current picture size will probably miss this ${target.kind}.
+    <button class="btn-ghost text-xs" data-imgsz="${target.suggested_imgsz}" data-cam="${camera.id}">Use picture size ${target.suggested_imgsz} for ${escapeHtml(camera.name)}</button>
+    <span class="text-taupe">(only this camera gets slower)</span>`;
+}
+async function addTarget(body, camera) {
   $("click-status").textContent = "Looking at that spot…";
   try {
-    const camera = cameras.find((c) => c.id === $("target-camera").value);
-    const target = await jsonPost("/api/targets", { camera_id: camera.id, time: selectPlayer.current, x, y, kind: targetKind });
+    const target = await jsonPost("/api/targets", body);
     stepDone.select = true;
     lastClickBox = target.box;
     toast(`Added ${target.kind} #${target.global_id}${target.plate ? " (plate " + target.plate + ")" : ""}`);
-    $("click-status").textContent = `Selected ${target.kind} #${target.global_id}. Click more, or continue.`;
+    const how = { zoomed: " (found by zooming in)", drawn: " (your box)" }[target.selected_by] || "";
+    $("click-status").innerHTML = `Selected ${target.kind} #${target.global_id}${how}. Click more, or continue. ${visibilityAdvice(target, camera)}`;
+    $("click-status").querySelectorAll("[data-imgsz]").forEach((b) => b.addEventListener("click", async () => {
+      await jsonPost(`/api/cameras/${b.dataset.cam}/imgsz`, { imgsz: Number(b.dataset.imgsz) }, "PUT");
+      toast(`${camera.name} will be analysed at picture size ${b.dataset.imgsz}`);
+      b.replaceWith(document.createTextNode(`✓ ${camera.name} set to ${b.dataset.imgsz}.`));
+      refreshCameras();
+    }));
+    setDrawMode(false);
     drawHover(null);
     refreshTargets();
-  } catch (e) { toast(e.message, "error"); $("click-status").textContent = e.message; }
+  } catch (e) {
+    toast(e.message, "error");
+    $("click-status").textContent = e.message;
+    if (!body.box) setDrawMode(true);  // nothing detected there: let them draw it
+  }
+}
+const canvasPoint = (event) => {
+  const rect = $("play-canvas").getBoundingClientRect();
+  return [(event.clientX - rect.left) / rect.width * $("play-canvas").width, (event.clientY - rect.top) / rect.height * $("play-canvas").height];
+};
+$("play-canvas").addEventListener("mousedown", (event) => {
+  if (!drawMode || !selectPlayer || selectPlayer.playing) return;
+  drawStart = canvasPoint(event); drawBox = null;
 });
+$("play-canvas").addEventListener("mousemove", (event) => {
+  if (!drawMode || !drawStart) return;
+  const [x, y] = canvasPoint(event);
+  drawBox = [Math.min(drawStart[0], x), Math.min(drawStart[1], y), Math.max(drawStart[0], x), Math.max(drawStart[1], y)];
+  drawHover(drawBox, "your box");
+});
+window.addEventListener("mouseup", async () => {
+  if (!drawMode || !drawStart) return;
+  drawStart = null;
+  if (!drawBox) return;
+  const camera = cameras.find((c) => c.id === $("target-camera").value);
+  const box = drawBox; drawBox = null;
+  await addTarget({ camera_id: camera.id, time: selectPlayer.current, x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2, kind: targetKind, box }, camera);
+});
+$("play-canvas").addEventListener("click", async (event) => {
+  if (!selectPlayer || drawMode) return;
+  if (selectPlayer.playing) { toast("Pause first, then click the person or car", "error"); return; }
+  const [x, y] = canvasPoint(event);
+  const camera = cameras.find((c) => c.id === $("target-camera").value);
+  await addTarget({ camera_id: camera.id, time: selectPlayer.current, x, y, kind: targetKind }, camera);
+});
+{
+  // "Draw a box" button next to the click status line
+  const button = document.createElement("button");
+  button.id = "draw-box-btn"; button.className = "btn-ghost text-xs mt-2";
+  button.title = "When a click finds nobody (crowds, far away, partly hidden), drag a box around the person or car.";
+  button.addEventListener("click", () => setDrawMode(!drawMode));
+  $("click-status").insertAdjacentElement("afterend", button);
+  setDrawMode(false);
+}
 async function refreshTargets() {
   targets = await api("/api/targets");
   $("target-count").textContent = `(${targets.length})`;
@@ -420,6 +487,18 @@ function buildAdvanced() {
     select.value = current === undefined || current === null ? choices[0][0] : String(current);
     select.addEventListener("change", saveConfig);
   }
+  const experimental = document.createElement("label");
+  experimental.className = "tip flex items-center gap-2 text-sm";
+  experimental.dataset.tip = "Try-out tools in the results: head count over time, zones and loitering, floor-plan route, focused re-analysis of one person. Saved in this browser only.";
+  experimental.innerHTML = `<input type="checkbox" id="adv-experimental" class="accent-caramel"> Show experimental features ⓘ`;
+  box.appendChild(experimental);
+  const toggle = experimental.querySelector("input");
+  try { toggle.checked = localStorage.getItem("experimental") === "1"; } catch (e) { /* private mode */ }
+  toggle.addEventListener("change", () => {
+    try { localStorage.setItem("experimental", toggle.checked ? "1" : "0"); } catch (e) { /* ignore */ }
+    window.dispatchEvent(new Event("experimental:changed"));
+    toast(toggle.checked ? "Experimental tools shown in Results" : "Experimental tools hidden");
+  });
   const hw = document.createElement("p");
   hw.id = "hardware-note";
   hw.className = "text-xs text-taupe";
@@ -474,7 +553,7 @@ async function refreshRuns() {
   list.innerHTML = runs.length ? "" : '<p class="text-sm text-taupe">No analyses yet.</p>';
   let running = false;
   runs.forEach((run) => {
-    const active = run.status === "running" || run.status === "queued";
+    const active = run.status === "running" || run.status === "queued" || run.status === "paused";
     if (active) running = true;
     const s = run.summary || {};
     const row = document.createElement("div");
@@ -483,10 +562,11 @@ async function refreshRuns() {
     row.innerHTML = `
       <div class="min-w-0 flex-1">
         <p class="text-sm font-semibold">${escapeHtml(run.name || run.id)}</p>
-        <p class="text-xs text-taupe">${run.status === "done" ? `${s.global_ids ?? "–"} people & cars · ${s.frames_processed ?? "–"} frames${speed}` : run.status === "running" ? `working… ${Math.round((run.progress || 0) * 100)}%${liveText(run.live)}` : run.status === "queued" ? "waiting for the current analysis to finish" : run.status}</p>
+        <p class="text-xs text-taupe">${run.status === "paused" ? `paused at ${Math.round((run.progress || 0) * 100)}% — resume to continue` : run.status === "done" ? `${s.global_ids ?? "–"} people & cars · ${s.frames_processed ?? "–"} frames${speed}` : run.status === "running" ? `working… ${Math.round((run.progress || 0) * 100)}%${liveText(run.live)}` : run.status === "queued" ? "waiting for the current analysis to finish" : run.status}</p>
       </div>
       ${run.status === "done" ? `<button class="btn-ghost text-xs" data-rename="${escapeHtml(run.id)}">Rename</button>` : ""}
-      ${run.status === "running" ? `<button class="btn-ghost text-xs" data-watch="${run.id}">Watch live</button>` : ""}
+      ${run.status === "running" || run.status === "paused" ? `<button class="btn-ghost text-xs" data-watch="${run.id}">Watch live</button>
+        <button class="btn-ghost text-xs" data-pause="${run.id}" data-paused="${run.status === "paused"}">${run.status === "paused" ? "▶ Resume" : "❚❚ Pause"}</button>` : ""}
       ${active ? `<button class="btn-danger text-xs" data-stop="${run.id}">${run.status === "queued" ? "Cancel" : "Stop"}</button>` : ""}
       ${run.status === "done" ? `<button class="btn-ghost text-xs" data-view="${run.id}">View results</button>` : ""}`;
     list.appendChild(row);
@@ -503,6 +583,10 @@ async function refreshRuns() {
     } catch (e) { toast(e.message, "error"); }
   }));
   list.querySelectorAll("[data-watch]").forEach((b) => b.addEventListener("click", () => pollRun(b.dataset.watch)));
+  list.querySelectorAll("[data-pause]").forEach((b) => b.addEventListener("click", async () => {
+    await jsonPost(`/api/runs/${b.dataset.pause}/${b.dataset.paused === "true" ? "resume" : "pause"}`, {});
+    refreshRuns();
+  }));
   list.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", async () => { showStep("results"); $("replay-run").value = b.dataset.view; await loadReplay(); }));
   clearTimeout(runPoll);
   if (running) runPoll = setTimeout(refreshRuns, 1500);
@@ -543,6 +627,7 @@ function pollRun(id) {
     const pct = Math.round((job.progress || 0) * 100);
     $("run-bar").style.width = pct + "%";
     let eta = "";
+    if (job.status === "paused") started = null;  // restart the ETA clock after a pause
     if (job.status === "running" && started === null) started = performance.now() - ((job.live?.elapsed_seconds || 0) * 1000);
     if (job.status === "running" && job.progress > 0.02 && started !== null) {
       const elapsed = (performance.now() - started) / 1000;
@@ -552,9 +637,10 @@ function pollRun(id) {
     $("run-status").textContent = job.status === "running"
       ? `${job.name ? job.name + " · " : ""}Reading videos, finding people & cars, matching across cameras… ${pct}%${eta}${liveText(job.live)}`
       : job.status === "queued" ? `${job.name ? job.name + " · " : ""}Waiting for the analysis that is already running to finish…`
+      : job.status === "paused" ? `${job.name ? job.name + " · " : ""}Paused at ${pct}%. Press Resume to continue where it stopped.`
       : job.status === "done" ? "Finished — opening your results." : "Stopped or failed: " + (job.error || "");
     if (window.Investigation) Investigation.live(id, job.status);
-    if (job.status === "running" || job.status === "queued") { runPoll = setTimeout(tick, 1200); return; }
+    if (job.status === "running" || job.status === "queued" || job.status === "paused") { runPoll = setTimeout(tick, 1200); return; }
     $("start-run").disabled = false;
     if (job.status === "done") {
       showStep("results");
@@ -1016,6 +1102,7 @@ $("play-canvas").addEventListener("mousemove", async (event) => {
   const rect = $("play-canvas").getBoundingClientRect();
   const x = (event.clientX - rect.left) / rect.width * $("play-canvas").width;
   const y = (event.clientY - rect.top) / rect.height * $("play-canvas").height;
+  if (drawMode) return;
   const hit = dets.find((d) => x >= d.box[0] && x <= d.box[2] && y >= d.box[1] && y <= d.box[3]);
   drawHover(hit ? hit.box : null, hit ? `${hit.class_name} ${Math.round(hit.conf * 100)}%` : "");
 });
