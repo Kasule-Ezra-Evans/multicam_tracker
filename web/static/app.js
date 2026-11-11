@@ -14,6 +14,9 @@ const api = async (path, options = {}) => {
 };
 const jsonPost = (path, body, method = "POST") =>
   api(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
+}[character]));
 
 let toastTimer = null;
 function toast(message, kind = "") {
@@ -414,14 +417,25 @@ async function refreshRuns() {
     row.className = "card flex flex-wrap items-center gap-3 p-3";
     row.innerHTML = `
       <div class="min-w-0 flex-1">
-        <p class="text-sm font-semibold">${run.name}</p>
+        <p class="text-sm font-semibold">${escapeHtml(run.name || run.id)}</p>
         <p class="text-xs text-taupe">${run.status === "done" ? `${s.global_ids ?? "–"} people & cars · ${s.frames_processed ?? "–"} frames` : run.status === "running" ? `working… ${Math.round((run.progress || 0) * 100)}%` : run.status}</p>
       </div>
+      ${run.status === "done" ? `<button class="btn-ghost text-xs" data-rename="${escapeHtml(run.id)}">Rename</button>` : ""}
       ${run.status === "running" ? `<button class="btn-danger text-xs" data-stop="${run.id}">Stop</button>` : ""}
       ${run.status === "done" ? `<button class="btn-ghost text-xs" data-view="${run.id}">View results</button>` : ""}`;
     list.appendChild(row);
   });
   list.querySelectorAll("[data-stop]").forEach((b) => b.addEventListener("click", async () => { await jsonPost("/api/runs/" + b.dataset.stop + "/stop", {}); refreshRuns(); }));
+  list.querySelectorAll("[data-rename]").forEach((b) => b.addEventListener("click", async () => {
+    const current = runs.find((run) => run.id === b.dataset.rename)?.name || "";
+    const name = window.prompt("Name this analysis", current);
+    if (name === null) return;
+    try {
+      await jsonPost("/api/runs/" + encodeURIComponent(b.dataset.rename) + "/label", { name }, "PUT");
+      toast("Analysis renamed");
+      refreshRuns();
+    } catch (e) { toast(e.message, "error"); }
+  }));
   list.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", async () => { showStep("results"); $("replay-run").value = b.dataset.view; await loadReplay(); }));
   clearTimeout(runPoll);
   if (running) runPoll = setTimeout(refreshRuns, 1500);
@@ -430,7 +444,11 @@ $("start-run").addEventListener("click", async () => {
   if (!cameras.length) { toast("Add at least one camera video first", "error"); showStep("upload"); return; }
   saveConfig();
   try {
-    const job = await jsonPost("/api/runs", { config: collectConfig() });
+    const job = await jsonPost("/api/runs", {
+      name: $("analysis-name").value.trim() || null,
+      config: collectConfig(),
+    });
+    $("analysis-name").value = "";
     stepDone.run = true;
     $("start-run").disabled = true;
     pollRun(job.id);
@@ -450,7 +468,7 @@ function pollRun(id) {
       eta = ` · about ${Math.max(1, Math.round(total - elapsed))} s left`;
     }
     $("run-status").textContent = job.status === "running"
-      ? `Reading videos, finding people & cars, matching across cameras… ${pct}%${eta}`
+      ? `${job.name ? job.name + " · " : ""}Reading videos, finding people & cars, matching across cameras… ${pct}%${eta}`
       : job.status === "done" ? "Finished — opening your results." : "Stopped or failed: " + (job.error || "");
     if (job.status === "running") { runPoll = setTimeout(tick, 1200); return; }
     $("start-run").disabled = false;
@@ -469,7 +487,7 @@ async function refreshReplayRuns() {
   const runs = (await api("/api/runs")).filter((r) => r.status === "done");
   const select = $("replay-run");
   const prev = select.value;
-  select.innerHTML = runs.map((r) => `<option value="${r.id}">${r.name}</option>`).join("");
+  select.innerHTML = runs.map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name || r.id)}</option>`).join("");
   if (prev && runs.some((r) => r.id === prev)) select.value = prev;
   if (runs.length && !$("summary-cards").children.length) loadReplay();
 }
@@ -480,6 +498,7 @@ async function loadReplay() {
   if (!id) return;
   replay = await api("/api/runs/" + id + "/replay");
   if (!replay.summary) { toast("That run has no results yet", "error"); return; }
+  $("replay-analysis-name").textContent = replay.analysis_name || id;
   stepDone.results = true;
   plateLookup = null;
   buildSummaryCards();

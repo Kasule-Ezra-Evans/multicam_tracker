@@ -80,6 +80,7 @@ def load_replay(run_dir, run_id):
     identities = _read_csv(run_dir / "identities.csv")
     return {
         "run_id": run_id,
+        "analysis_name": manifest.get("analysis_name") or run_id,
         "cameras": cameras,
         "config": manifest.get("config", {}),
         "models": manifest.get("models", []),

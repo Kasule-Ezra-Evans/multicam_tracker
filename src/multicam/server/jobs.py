@@ -1,6 +1,7 @@
 """Background job manager: runs the pipeline in a thread with live progress."""
 
 import copy
+import json
 import threading
 import time
 import traceback
@@ -29,16 +30,21 @@ class JobManager:
         targets = copy.deepcopy(self.workspace.targets)
         if not cameras:
             raise ValueError("No cameras uploaded. Add at least one video first.")
-        run_name = name or time.strftime("run_%Y%m%d_%H%M%S")
-        run_dir = RUNS_DIR / run_name
+        run_label = str(name or "").strip()
+        if len(run_label) > 100:
+            raise ValueError("Analysis name must be 100 characters or fewer.")
+        if not run_label:
+            run_label = time.strftime("Analysis %Y-%m-%d %H:%M:%S")
+        run_id = time.strftime("run_%Y%m%d_%H%M%S")
+        run_dir = RUNS_DIR / run_id
         suffix = 1
         while run_dir.exists():
-            run_dir = RUNS_DIR / f"{run_name}_{suffix}"
+            run_dir = RUNS_DIR / f"{run_id}_{suffix}"
             suffix += 1
         run_id = run_dir.name
         cancel_event = threading.Event()
         job = {
-            "id": run_id, "name": run_name, "status": "running",
+            "id": run_id, "name": run_label, "status": "running",
             "processed": 0, "total": 0, "progress": 0.0, "error": None,
             "summary": None, "run_dir": str(run_dir), "created": time.time(),
             "cancel_event": cancel_event, "config": config,
@@ -57,7 +63,8 @@ class JobManager:
         def worker():
             try:
                 pipeline = Pipeline(config, cameras, targets=targets, run_dir=run_dir,
-                                    progress=progress, cancel_event=cancel_event)
+                                    progress=progress, cancel_event=cancel_event,
+                                    analysis_name=run_label)
                 summary = pipeline.run()
                 with self.lock:
                     job["summary"] = summary
@@ -87,11 +94,42 @@ class JobManager:
         if not run_dir.exists():
             return None
         summary_path = run_dir / "summary.json"
-        import json
         summary = json.loads(summary_path.read_text()) if summary_path.exists() else None
-        return {"id": run_id, "name": run_id, "status": "done" if summary else "unknown",
+        manifest_path = run_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+        return {"id": run_id, "name": manifest.get("analysis_name") or run_id,
+                "status": "done" if summary else "unknown",
                 "progress": 1.0 if summary else 0.0, "summary": summary,
                 "run_dir": str(run_dir), "error": None}
+
+    def rename(self, run_id, name):
+        """Rename a completed analysis in its manifest and live job record."""
+        label = str(name or "").strip()
+        if not label:
+            raise ValueError("Enter a name for this analysis.")
+        if len(label) > 100:
+            raise ValueError("Analysis name must be 100 characters or fewer.")
+
+        with self.lock:
+            job = self.jobs.get(run_id)
+            if job and job["status"] == "running":
+                raise ValueError("Wait for the analysis to finish before renaming it.")
+            run_dir = Path(job["run_dir"]) if job else RUNS_DIR / run_id
+            root = RUNS_DIR.resolve()
+            run_dir = run_dir.resolve()
+            if run_dir == root or root not in run_dir.parents:
+                return None
+            manifest_path = run_dir / "manifest.json"
+            if not manifest_path.exists():
+                return None
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["analysis_name"] = label
+            temp_path = manifest_path.with_name("manifest.json.tmp")
+            temp_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            temp_path.replace(manifest_path)
+            if job:
+                job["name"] = label
+        return {"id": run_id, "name": label}
 
     def stop(self, run_id):
         """Request cancellation of a running job."""

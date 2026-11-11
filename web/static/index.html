@@ -142,6 +142,11 @@
       <p class="mt-1 text-sm text-taupe">The app analyses your selected object types on CPU and matches them
         across cameras. The People only preset skips cars and plate reading.</p>
       <div class="card mt-5">
+        <div class="mb-4 max-w-xl">
+          <label class="field-label" for="analysis-name">Analysis name</label>
+          <input id="analysis-name" class="input" maxlength="100" placeholder="e.g. Main entrance · morning shift">
+          <p class="mt-1 text-xs text-taupe">Use a place, date, event, or other detail you will recognize later.</p>
+        </div>
         <div class="flex flex-wrap items-center gap-4">
           <button id="start-run" class="btn-primary text-base">Run analysis</button>
           <div class="min-w-[220px] flex-1">
@@ -161,6 +166,7 @@
     <section id="panel-results" class="panel hidden">
       <div class="flex flex-wrap items-center gap-3">
         <h2 class="text-xl">5 · Results</h2>
+        <span id="replay-analysis-name" class="text-sm text-taupe"></span>
         <select id="replay-run" class="input w-64"></select>
         <button id="replay-load" class="btn-ghost">Load</button>
         <div class="ml-auto flex gap-2">
@@ -266,6 +272,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

@@ -271,6 +271,16 @@ def create_app(workspace=None):
     def stop_run(run_id: str):
         return {"ok": jobs.stop(run_id)}
 
+    @app.put("/api/runs/{run_id}/label")
+    def rename_run(run_id: str, request: dict = Body(...)):
+        try:
+            result = jobs.rename(run_id, request.get("name"))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        if not result:
+            raise HTTPException(404, "Unknown analysis")
+        return result
+
     @app.get("/api/runs/{run_id}/replay")
     def get_replay(run_id: str):
         run_dir = RUNS_DIR / run_id

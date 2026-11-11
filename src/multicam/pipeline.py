@@ -72,7 +72,7 @@ class Pipeline:
     """Run detection, tracking and cross-camera matching over several videos."""
 
     def __init__(self, config, cameras, targets=None, run_dir=None, registry=None,
-                 components=None, progress=None, cancel_event=None):
+                 components=None, progress=None, cancel_event=None, analysis_name=None):
         self.config = dict(config)
         self.config["device"] = "cpu"
         self.cameras = cameras
@@ -82,6 +82,7 @@ class Pipeline:
         self.components = components or {}  # stub overrides for the self-test
         self.progress = progress
         self.cancel_event = cancel_event
+        self.analysis_name = analysis_name
         self.mode = config.get("mode", "benchmark")
         self.cpu_cores = physical_cpu_cores()
         self.camera_workers = resolve_camera_workers(
@@ -384,6 +385,7 @@ class Pipeline:
             if "info" not in camera:
                 camera["info"] = probe_video(camera["path"])
         manifest = build_manifest(config, self.cameras, self.registry, self._model_entries(), self.mode)
+        manifest["analysis_name"] = self.analysis_name or self.run_dir.name
         manifest["execution"] = {
             "device": "cpu",
             "camera_workers": self.camera_workers,
