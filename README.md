@@ -7,8 +7,10 @@ the clicked person or car keeps one global ID across all cameras. Cars are
 linked by plate text when readable and by vehicle appearance otherwise.
 
 Everything runs on your machine through a browser UI served by a FastAPI app.
-Inference uses **ONNX Runtime + OpenCV + NumPy only — no PyTorch is required to
-run the app** (see Decisions). Nothing is uploaded anywhere.
+Inference uses **ONNX Runtime or OpenVINO + OpenCV + NumPy — no PyTorch is
+required to run the app** (see Decisions). On a laptop with an Intel integrated
+GPU the models and video decoding use it automatically; otherwise everything
+runs on the CPU. Nothing is uploaded anywhere.
 
 ## Install
 
@@ -145,37 +147,63 @@ checked here.
 - `inspection`: live OpenCV window with boxes/IDs and a trails toggle (key T).
   Timings include display overhead; detailed graphs live in the web Replay tab.
 
-### CPU analysis speed controls
+### Performance on an ordinary laptop
 
-Video analysis always uses ONNX Runtime's CPU provider. The `Fast preview`
-preset samples 5 frames/second at 480px. `People only · fast CPU` uses those
-settings and detects only people; it skips vehicle Re-ID, plate detection, and
-OCR. Use `Balanced` or `Most accurate` to restore people-and-car analysis.
+The pipeline is built for an ordinary computer such as a ThinkPad T14 (Intel
+Core Ultra: a few performance cores, several efficient cores, an integrated
+GPU with a hardware video decoder, an NPU). No discrete GPU or CUDA is used.
 
-For multiple cameras, `camera_workers: 0` selects a conservative worker limit
-from the physical core count. Detection calls can overlap, while per-camera
-tracking and cross-camera identity matching still follow the shared timestamp
-order. Set `camera_workers: 1` to disable concurrent detection. The detector's
-thread budget shrinks as worker count rises to limit CPU oversubscription.
-RapidOCR's three ONNX sessions also receive explicit small CPU thread limits;
-they no longer leave their thread counts at the runtime's all-core default.
-The default `rec_only` mode now skips RapidOCR's text-detection and angle
-classification models because a plate crop has already been detected and
-cropped by the plate stage.
+Stages and where they run:
 
-Splitting a video into small chunks can cap memory and make interrupted work
-easier to resume, but it does not reduce the detection or OCR work per frame.
-It also needs overlap or track hand-off at chunk boundaries to avoid splitting
-identities, so the current speed controls target the measured inference work.
+| Stage | Runs on | Notes |
+|---|---|---|
+| Video decode | iGPU hardware decoder (`hw_decode: auto`), one reader thread per camera | Software H.264 1080p costs ~22 ms CPU per *source* frame; hardware ~2.7 ms. Every source frame must be decoded even when only 5/s are analysed. |
+| Detector resize/blob + motion score | camera reader threads, in parallel | 16:9 frames go in as 480x288 (`rect_inference`), not a 480x480 square. |
+| Detector | iGPU via OpenVINO (`device: auto`), else CPU ONNX Runtime | 2 calls in flight on the iGPU; OpenVINO `LATENCY` mode (the `THROUGHPUT` hint was ~100x slower on this driver). |
+| Motion gate | analysis thread decision | Skips the detector for a camera with nobody tracked and an unchanging picture; keep-alive detection every 2 s. |
+| Tracking, crop keeping | one analysis thread, global timestamp order | Light work only. People stop collecting crops once identified. |
+| Re-ID, plate detection, OCR | one background worker | Crops of all ready tracks are embedded in one call; OSNet's fixed batch of 16 is re-declared flexible (3 crops cost 3, not 16). |
+| CSV, embeddings, thumbnails, progress.json | one background writer | `system.csv` and `progress.json` are written during the run. |
+
+Measured on 7 cameras x 30 s of 1080p60 footage, `first try` settings (5 fps,
+imgsz 480, people + cars, plates on), Intel Core Ultra 5 125U, while another
+analysis was using the CPU: old pipeline **246.9 s** (4.3 frames/s); new
+pipeline on CPU only **76.0 s**; new pipeline with iGPU **30.0 s** (35 frames/s,
+1.01x real time for all seven cameras together).
+
+Settings (`config/default.yaml`, also in the web UI under advanced settings):
+`device` (auto | cpu | gpu | npu), `gpu_precision` (f16 | f32), `hw_decode`
+(auto | off), `motion_gate`, `motion_threshold`, `motion_keepalive_seconds`,
+`camera_workers` (detector calls in flight), `reid_async` (false = slower but
+fully deterministic), `opencv_threads`, `decoder_threads`, `prefetch_frames`.
+OpenVINO is required for `gpu`/`npu`; without it everything falls back to the
+CPU path automatically. Only one analysis or comparison runs at a time; later
+ones wait in a `queued` state.
+
+The `Fast preview` preset samples 5 frames/second at 480px. `People only · fast
+CPU` detects only people and skips vehicle Re-ID, plate detection and OCR.
+Model settings set to `auto` (tracker, plate detector, OCR) now resolve to the
+best ready model; previously `auto` silently disabled the plate stage.
 
 ## Logs and metrics
 
 Each run writes `runs/<name>/`: `manifest.json`, `frames.csv`, `system.csv`,
-`tracks.csv`, `identities.csv`, `plates.csv`, `track_embeddings.csv`, `crops/`
-(if `save_crops`), `summary.json`. `summary.json` carries wall time, process CPU
-time, frames read/processed/skipped, throughput, real-time factor, latency
-mean/median/p95/max, per-stage times, CPU/RAM over time, peak RAM, active tracks
-and gallery size, plus model provenance (sha256 + weight source).
+`tracks.csv`, `identities.csv`, `plates.csv`, `track_embeddings.csv`,
+`jobs.csv` (one row per background Re-ID/plate job), `progress.json` (live
+state, updated every second), `crops/` (if `save_crops`), `summary.json`.
+`summary.json` carries wall time, process CPU time, frames
+read/processed/skipped/motion-gated, throughput, `timeline_speed` (media
+seconds per wall second; 1.0 = real time), per-stage times, the serial
+analysis-thread latency, Re-ID worker totals, CPU/RAM over time, peak RAM,
+the device each model ran on, whether hardware decoding was active, plus model
+provenance (sha256 + weight source).
+
+Stage columns in `frames.csv`: `decode` and `preprocess` run in the camera
+reader threads, `detect` in detector workers, and `person_reid`,
+`vehicle_reid`, `plate_detect` and `ocr` on the background worker (logged on the
+frame where their results were applied). These run in parallel, so do not add
+them up. The serial path is `queue_wait + track + crop_score + matching +
+logging`. `decode` includes the skipped-frame grabs.
 
 ## Replay viewer
 
