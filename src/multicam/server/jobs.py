@@ -1,4 +1,10 @@
-"""Background job manager: runs the pipeline in a thread with live progress."""
+"""Background job manager: runs the pipeline in a thread with live progress.
+
+Analyses and comparisons share ONE compute lane: a second job waits in
+"queued" state (first come, first served) instead of running at the same time.
+Two full pipelines on a laptop CPU/iGPU are each more than twice as slow, and
+together they can exhaust memory.
+"""
 
 import copy
 import json
@@ -21,7 +27,36 @@ class JobManager:
         self.jobs = {}
         self.comparisons = {}
         self.lock = threading.RLock()
+        self._lane = threading.Condition()
+        self._next_ticket = 0
+        self._serving = 0
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
+
+    # ---------------- compute lane (one heavy job at a time, FIFO) ----------------
+    def _acquire_lane(self, cancel_event=None):
+        """Wait for our turn; returns False if cancelled while queued."""
+        with self._lane:
+            ticket = self._next_ticket
+            self._next_ticket += 1
+            while self._serving != ticket:
+                self._lane.wait(timeout=0.5)
+            if cancel_event is not None and cancel_event.is_set():
+                self._serving += 1
+                self._lane.notify_all()
+                return False
+            return True
+
+    def _release_lane(self):
+        with self._lane:
+            self._serving += 1
+            self._lane.notify_all()
+
+    def busy(self):
+        """True when an analysis or comparison is running or queued."""
+        with self.lock:
+            jobs_busy = any(j["status"] in ("running", "queued") for j in self.jobs.values())
+            compare_busy = any(c["status"] in ("running", "queued") for c in self.comparisons.values())
+            return jobs_busy or compare_busy
 
     def start_run(self, overrides=None, name=None):
         """Snapshot the workspace and start a pipeline run in a background thread."""
@@ -35,33 +70,60 @@ class JobManager:
             raise ValueError("Analysis name must be 100 characters or fewer.")
         if not run_label:
             run_label = time.strftime("Analysis %Y-%m-%d %H:%M:%S")
-        run_id = time.strftime("run_%Y%m%d_%H%M%S")
-        run_dir = RUNS_DIR / run_id
-        suffix = 1
-        while run_dir.exists():
-            run_dir = RUNS_DIR / f"{run_id}_{suffix}"
-            suffix += 1
+        base_id = time.strftime("run_%Y%m%d_%H%M%S")
+        with self.lock:
+            # Reserve the folder now: a queued job does not create it until it
+            # starts, so two clicks in the same second would share one ID.
+            run_dir = RUNS_DIR / base_id
+            suffix = 1
+            while run_dir.exists() or run_dir.name in self.jobs:
+                run_dir = RUNS_DIR / f"{base_id}_{suffix}"
+                suffix += 1
+            run_dir.mkdir(parents=True)
         run_id = run_dir.name
         cancel_event = threading.Event()
         job = {
-            "id": run_id, "name": run_label, "status": "running",
+            "id": run_id, "name": run_label, "status": "queued" if self.busy() else "running",
             "processed": 0, "total": 0, "progress": 0.0, "error": None,
             "summary": None, "run_dir": str(run_dir), "created": time.time(),
             "cancel_event": cancel_event, "config": config,
             "cameras": [{"id": c["id"], "name": c["name"]} for c in cameras],
-            "targets": len(targets),
+            "targets": len(targets), "live": None,
         }
         with self.lock:
             self.jobs[run_id] = job
 
-        def progress(processed, total, done=False):
+        def progress(processed, total, done=False, info=None):
             with self.lock:
                 job["processed"] = processed
                 job["total"] = total
                 job["progress"] = round(processed / total, 4) if total else 0.0
+                if info is not None:
+                    job["live"] = info
+                    durations = info.get("duration_seconds") or {}
+                    marks = info.get("watermark_seconds") or {}
+                    # Progress by media time reached: frames skipped by the
+                    # motion gate still count as analysed.
+                    fractions = [marks.get(k, 0.0) / v for k, v in durations.items() if v]
+                    if fractions:
+                        job["progress"] = round(min(1.0, sum(fractions) / len(fractions)), 4)
 
         def worker():
+            if not self._acquire_lane(cancel_event):
+                with self.lock:
+                    job["status"] = "cancelled"
+                try:
+                    run_dir.rmdir()  # only succeeds if nothing was written
+                except OSError:
+                    pass
+                return
             try:
+                with self.lock:
+                    job["status"] = "running"
+                    job["started"] = time.time()
+                # Preview/selection models must not stay resident (each holds
+                # its own thread pool / GPU memory) while the analysis runs.
+                self.workspace.release_models()
                 pipeline = Pipeline(config, cameras, targets=targets, run_dir=run_dir,
                                     progress=progress, cancel_event=cancel_event,
                                     analysis_name=run_label)
@@ -74,6 +136,8 @@ class JobManager:
                 with self.lock:
                     job["status"] = "error"
                     job["error"] = f"{error}\n{traceback.format_exc()}"
+            finally:
+                self._release_lane()
 
         thread = threading.Thread(target=worker, daemon=True)
         job["thread"] = thread
@@ -112,7 +176,7 @@ class JobManager:
 
         with self.lock:
             job = self.jobs.get(run_id)
-            if job and job["status"] == "running":
+            if job and job["status"] in ("running", "queued"):
                 raise ValueError("Wait for the analysis to finish before renaming it.")
             run_dir = Path(job["run_dir"]) if job else RUNS_DIR / run_id
             root = RUNS_DIR.resolve()
@@ -135,8 +199,10 @@ class JobManager:
         """Request cancellation of a running job."""
         with self.lock:
             job = self.jobs.get(run_id)
-            if job and job["status"] == "running":
+            if job and job["status"] in ("running", "queued"):
                 job["cancel_event"].set()
+                if job["status"] == "queued":
+                    job["status"] = "cancelled"
                 return True
         return False
 
@@ -167,7 +233,8 @@ class JobManager:
         if not cameras:
             raise ValueError("No cameras uploaded. Add videos first.")
         name = experiment.get("name", experiment_name)
-        state = {"name": name, "status": "running", "done": 0, "total": 0, "error": None}
+        state = {"name": name, "status": "queued" if self.busy() else "running",
+                 "done": 0, "total": 0, "error": None}
         with self.lock:
             self.comparisons[name] = state
 
@@ -177,7 +244,11 @@ class JobManager:
                 state["total"] = total
 
         def worker():
+            self._acquire_lane()
             try:
+                with self.lock:
+                    state["status"] = "running"
+                self.workspace.release_models()
                 compare_module.run_comparison(experiment, cameras, progress=progress)
                 with self.lock:
                     state["status"] = "done"
@@ -185,6 +256,8 @@ class JobManager:
                 with self.lock:
                     state["status"] = "error"
                     state["error"] = str(error)
+            finally:
+                self._release_lane()
 
         threading.Thread(target=worker, daemon=True).start()
         return state
@@ -202,7 +275,8 @@ class JobManager:
             raise ValueError("Pick at least two options to compare.")
         name = f"compare_{vary_key}_{_time.strftime('%H%M%S')}"
         experiment = {"name": name, "base": base or {}, "vary": {vary_key: options}, "repeats": 1}
-        state = {"name": name, "status": "running", "done": 0, "total": len(options), "error": None}
+        state = {"name": name, "status": "queued" if self.busy() else "running",
+                 "done": 0, "total": len(options), "error": None}
         with self.lock:
             self.comparisons[name] = state
 
@@ -212,7 +286,11 @@ class JobManager:
                 state["total"] = total
 
         def worker():
+            self._acquire_lane()
             try:
+                with self.lock:
+                    state["status"] = "running"
+                self.workspace.release_models()
                 compare_module.run_comparison(experiment, cameras, progress=progress)
                 with self.lock:
                     state["status"] = "done"
@@ -220,6 +298,8 @@ class JobManager:
                 with self.lock:
                     state["status"] = "error"
                     state["error"] = str(error)
+            finally:
+                self._release_lane()
 
         threading.Thread(target=worker, daemon=True).start()
         return state
@@ -229,7 +309,7 @@ class JobManager:
         with self.lock:
             if name in self.comparisons:
                 state = dict(self.comparisons[name])
-                if state["status"] == "running":
+                if state["status"] in ("running", "queued"):
                     return state
         folder = PROJECT_ROOT / "comparisons" / name
         results = []

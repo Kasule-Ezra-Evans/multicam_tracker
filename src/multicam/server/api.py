@@ -4,13 +4,14 @@ Run with ``python app.py`` (starts uvicorn) and open http://127.0.0.1:8000.
 Everything runs locally; nothing is uploaded anywhere.
 """
 
+import gzip
 import io
 import json
 from pathlib import Path
 from typing import Optional
 
 import cv2
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -281,12 +282,40 @@ def create_app(workspace=None):
             raise HTTPException(404, "Unknown analysis")
         return result
 
+    replay_cache = {}
+
     @app.get("/api/runs/{run_id}/replay")
-    def get_replay(run_id: str):
+    def get_replay(run_id: str, request: Request):
+        """Replay payload, built once per run version and sent gzip-compressed.
+
+        A long run has hundreds of thousands of track rows; re-parsing the CSVs
+        and sending them uncompressed on every open was slow.
+        """
         run_dir = RUNS_DIR / run_id
-        if not run_dir.exists():
+        if not run_dir.exists() or RUNS_DIR.resolve() not in run_dir.resolve().parents:
             raise HTTPException(404, "Unknown run")
-        return load_replay(run_dir, run_id)
+        version = tuple((name, (run_dir / name).stat().st_mtime_ns)
+                        for name in ("summary.json", "tracks.csv", "identities.csv", "manifest.json")
+                        if (run_dir / name).exists())
+        cached = replay_cache.get(run_id)
+        if cached is None or cached[0] != version:
+            body = json.dumps(load_replay(run_dir, run_id), separators=(",", ":")).encode("utf-8")
+            cached = (version, body, gzip.compress(body, compresslevel=5))
+            replay_cache.clear()  # keep only the most recent run in memory
+            replay_cache[run_id] = cached
+        if "gzip" in request.headers.get("accept-encoding", ""):
+            return Response(content=cached[2], media_type="application/json",
+                            headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+        return Response(content=cached[1], media_type="application/json")
+
+    @app.get("/api/hardware")
+    def get_hardware():
+        """What this computer offers: CPU core types, iGPU/NPU, chosen device."""
+        from ..accel import hardware_summary, resolve_device
+        config = workspace.effective_config()
+        runtime, device = resolve_device(config.get("device", "auto"))
+        return {**hardware_summary(), "requested_device": config.get("device"),
+                "runtime": runtime, "device": device}
 
     @app.get("/api/runs/{run_id}/summary")
     def get_summary(run_id: str):

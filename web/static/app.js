@@ -353,7 +353,7 @@ async function refreshModelCards() {
 const ADVANCED = [
   ["process_fps", "Frames analysed per second", 1, "How many frames per second to look at. Higher follows fast movement better but is slower."],
   ["imgsz", "Detector picture size", 32, "Size of the picture given to the detector. Bigger sees small distant objects better but is slower."],
-  ["camera_workers", "CPU camera workers (0 = auto)", 1, "Runs detector calls for different cameras at the same time, then applies tracking and matching in timestamp order. Use 1 to process cameras sequentially."],
+  ["camera_workers", "Detector calls in flight (0 = auto)", 1, "How many frames the detector works on at the same time. Auto picks 4 on the built-in graphics chip and a safe number for the processor otherwise. Tracking and matching still happen in timestamp order."],
   ["conf", "Detection certainty", 0.05, "Minimum confidence to accept a detection. Raise it to ignore faint guesses."],
   ["match_threshold", "Same-person strictness", 0.05, "How alike two people must look to be called the same person. Lower = stricter (fewer wrong merges)."],
   ["vehicle_match_threshold", "Same-car strictness", 0.05, "How alike two cars must look to be called the same car. Lower = stricter."],
@@ -384,13 +384,45 @@ function buildAdvanced() {
   box.appendChild(plates);
   plates.querySelector("select").value = config.plate_stage_enabled === false ? "false" : "true";
   plates.querySelector("select").addEventListener("change", saveConfig);
+
+  for (const [key, label, tip, choices] of SPEED_CHOICES) {
+    const div = document.createElement("div");
+    div.innerHTML = `<label class="tip field-label" data-tip="${tip}">${label} <span class="text-taupe">ⓘ</span></label>
+      <select id="adv-${key}" class="input">${choices.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select>`;
+    box.appendChild(div);
+    const select = div.querySelector("select");
+    const current = config[key];
+    select.value = current === undefined || current === null ? choices[0][0] : String(current);
+    select.addEventListener("change", saveConfig);
+  }
+  const hw = document.createElement("p");
+  hw.id = "hardware-note";
+  hw.className = "text-xs text-taupe";
+  hw.style.gridColumn = "1 / -1";
+  box.appendChild(hw);
+  api("/api/hardware").then((h) => {
+    const cpu = h.cpu || {};
+    const devices = Object.values(h.openvino_devices || {}).join(", ") || "none found";
+    hw.textContent = `This computer: ${cpu.performance_cores ?? "?"} performance + ${cpu.efficient_cores ?? 0} efficient CPU cores · accelerators: ${devices} · models will run on ${h.device === "CPU" ? "the CPU" : h.device}.`;
+  }).catch(() => {});
 }
+const SPEED_CHOICES = [
+  ["device", "Run the models on", "Automatic uses this computer's built-in Intel graphics chip when available (much faster than the processor), otherwise the processor. No separate graphics card is needed.",
+    [["auto", "Automatic (built-in graphics if available)"], ["gpu", "Built-in graphics (Intel iGPU)"], ["cpu", "Processor only"], ["npu", "Intel NPU (AI Boost)"]]],
+  ["hw_decode", "Video decoding", "Let the graphics chip's video decoder unpack the video. This frees most of the processor for analysis.",
+    [["auto", "Hardware when available"], ["off", "Processor (software)"]]],
+  ["motion_gate", "Skip empty, unchanging frames", "When nobody is being followed in a camera and its picture is not changing, skip the detector for that frame. Big savings on quiet CCTV footage.",
+    [["true", "On"], ["false", "Off"]]],
+];
 function collectConfig() {
   const out = {};
   ROLES.forEach(([key]) => { out[key] = $("cfg-" + key).value; });
   ADVANCED.forEach(([key]) => { const el = $("adv-" + key); if (el) out[key] = Number(el.value); });
   const linking = $("adv-car_linking"); if (linking) out.car_linking = linking.value;
   const plates = $("adv-plate_stage_enabled"); if (plates) out.plate_stage_enabled = plates.value === "true";
+  const device = $("adv-device"); if (device) out.device = device.value;
+  const decode = $("adv-hw_decode"); if (decode) out.hw_decode = decode.value;
+  const gate = $("adv-motion_gate"); if (gate) out.motion_gate = gate.value === "true";
   return out;
 }
 let saveTimer = null;
@@ -411,17 +443,19 @@ async function refreshRuns() {
   list.innerHTML = runs.length ? "" : '<p class="text-sm text-taupe">No analyses yet.</p>';
   let running = false;
   runs.forEach((run) => {
-    if (run.status === "running") running = true;
+    const active = run.status === "running" || run.status === "queued";
+    if (active) running = true;
     const s = run.summary || {};
     const row = document.createElement("div");
     row.className = "card flex flex-wrap items-center gap-3 p-3";
+    const speed = s.timeline_speed ? ` · ${s.timeline_speed.toFixed(2)}× real time` : "";
     row.innerHTML = `
       <div class="min-w-0 flex-1">
         <p class="text-sm font-semibold">${escapeHtml(run.name || run.id)}</p>
-        <p class="text-xs text-taupe">${run.status === "done" ? `${s.global_ids ?? "–"} people & cars · ${s.frames_processed ?? "–"} frames` : run.status === "running" ? `working… ${Math.round((run.progress || 0) * 100)}%` : run.status}</p>
+        <p class="text-xs text-taupe">${run.status === "done" ? `${s.global_ids ?? "–"} people & cars · ${s.frames_processed ?? "–"} frames${speed}` : run.status === "running" ? `working… ${Math.round((run.progress || 0) * 100)}%${liveText(run.live)}` : run.status === "queued" ? "waiting for the current analysis to finish" : run.status}</p>
       </div>
       ${run.status === "done" ? `<button class="btn-ghost text-xs" data-rename="${escapeHtml(run.id)}">Rename</button>` : ""}
-      ${run.status === "running" ? `<button class="btn-danger text-xs" data-stop="${run.id}">Stop</button>` : ""}
+      ${active ? `<button class="btn-danger text-xs" data-stop="${run.id}">${run.status === "queued" ? "Cancel" : "Stop"}</button>` : ""}
       ${run.status === "done" ? `<button class="btn-ghost text-xs" data-view="${run.id}">View results</button>` : ""}`;
     list.appendChild(row);
   });
@@ -454,23 +488,38 @@ $("start-run").addEventListener("click", async () => {
     pollRun(job.id);
   } catch (e) { toast(e.message, "error"); }
 });
+function liveText(live) {
+  if (!live) return "";
+  const parts = [];
+  if (live.timeline_speed) parts.push(`${live.timeline_speed.toFixed(2)}× real time`);
+  if (live.frames_per_second) parts.push(`${live.frames_per_second.toFixed(1)} frames/s`);
+  if (live.motion_gated_frames) parts.push(`${live.motion_gated_frames} quiet frames skipped`);
+  return parts.length ? " · " + parts.join(" · ") : "";
+}
+function formatDuration(seconds) {
+  seconds = Math.max(1, Math.round(seconds));
+  const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60), s = seconds % 60;
+  return h ? `${h} h ${m} min` : m ? `${m} min ${s} s` : `${s} s`;
+}
 function pollRun(id) {
   clearTimeout(runPoll);
-  const started = performance.now();
+  let started = null;
   const tick = async () => {
     const job = await api("/api/runs/" + id);
     const pct = Math.round((job.progress || 0) * 100);
     $("run-bar").style.width = pct + "%";
     let eta = "";
-    if (job.status === "running" && job.progress > 0.02) {
+    if (job.status === "running" && started === null) started = performance.now() - ((job.live?.elapsed_seconds || 0) * 1000);
+    if (job.status === "running" && job.progress > 0.02 && started !== null) {
       const elapsed = (performance.now() - started) / 1000;
       const total = elapsed / job.progress;
-      eta = ` · about ${Math.max(1, Math.round(total - elapsed))} s left`;
+      eta = ` · about ${formatDuration(total - elapsed)} left`;
     }
     $("run-status").textContent = job.status === "running"
-      ? `${job.name ? job.name + " · " : ""}Reading videos, finding people & cars, matching across cameras… ${pct}%${eta}`
+      ? `${job.name ? job.name + " · " : ""}Reading videos, finding people & cars, matching across cameras… ${pct}%${eta}${liveText(job.live)}`
+      : job.status === "queued" ? `${job.name ? job.name + " · " : ""}Waiting for the analysis that is already running to finish…`
       : job.status === "done" ? "Finished — opening your results." : "Stopped or failed: " + (job.error || "");
-    if (job.status === "running") { runPoll = setTimeout(tick, 1200); return; }
+    if (job.status === "running" || job.status === "queued") { runPoll = setTimeout(tick, 1200); return; }
     $("start-run").disabled = false;
     if (job.status === "done") {
       showStep("results");
@@ -912,21 +961,22 @@ $("play-canvas").addEventListener("mousemove", async (event) => {
 $("play-canvas").addEventListener("mouseleave", () => drawHover(null));
 
 /* ---------------- presets ---------------- */
+const SPEED_DEFAULTS = { device: "auto", hw_decode: "auto", motion_gate: true };
 const PRESETS = {
   fast: { process_fps: 5, imgsz: 480, conf: 0.3, detector: "yolo11n", min_track_frames: 3,
-    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0 },
+    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0, ...SPEED_DEFAULTS },
   people_only_fast: { process_fps: 5, imgsz: 480, conf: 0.3, detector: "yolo11n", min_track_frames: 3,
-    classes: [0], plate_stage_enabled: false, vehicle_reid: "none", car_linking: "appearance", camera_workers: 0 },
+    classes: [0], plate_stage_enabled: false, vehicle_reid: "none", car_linking: "appearance", camera_workers: 0, ...SPEED_DEFAULTS },
   balanced: { process_fps: 10, imgsz: 640, conf: 0.25, detector: "yolo11n", min_track_frames: 5,
-    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0 },
+    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0, ...SPEED_DEFAULTS },
   accurate: { process_fps: 15, imgsz: 640, conf: 0.2, detector: "yolo11s", min_track_frames: 5,
-    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0 },
+    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0, ...SPEED_DEFAULTS },
 };
 document.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", async () => {
   const p = PRESETS[b.dataset.preset];
   for (const [key, value] of Object.entries(p)) {
     const el = $("cfg-" + key) || $("adv-" + key);
-    if (el) el.value = value;
+    if (el) el.value = String(value);
   }
   await jsonPost("/api/config", p, "PUT");
   toast("Preset applied: " + b.textContent);

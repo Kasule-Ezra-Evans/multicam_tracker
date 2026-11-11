@@ -97,8 +97,14 @@ def build_arg_parser():
     parser.add_argument("--process-fps", dest="process_fps", type=float)
     parser.add_argument("--imgsz", type=int)
     parser.add_argument("--camera-workers", dest="camera_workers", type=int,
-                        help="Concurrent CPU detector calls across cameras (0 = safe automatic limit)")
+                        help="Detector calls in flight (0 = automatic)")
     parser.add_argument("--threads", type=int)
+    parser.add_argument("--device", choices=["auto", "cpu", "gpu", "npu"],
+                        help="Where models run: auto (Intel iGPU if present), cpu, gpu (iGPU), npu")
+    parser.add_argument("--hw-decode", dest="hw_decode", choices=["auto", "off"],
+                        help="Hardware video decoding on the iGPU (auto) or software (off)")
+    parser.add_argument("--no-motion-gate", dest="motion_gate", action="store_const", const=False,
+                        help="Run the detector on every sampled frame, even on empty static scenes")
     parser.add_argument("--write-video", action="store_true")
     return parser
 
@@ -114,7 +120,7 @@ def main():
     overrides = {key: getattr(args, key) for key in
                  ("detector", "tracker", "reid", "vehicle_reid", "car_linking",
                   "plate_detector", "ocr", "mode", "process_fps", "imgsz",
-                  "camera_workers", "threads")}
+                  "camera_workers", "threads", "device", "hw_decode", "motion_gate")}
     config = load_config(args.config, overrides)
     if args.interactive:
         config = interactive_menu(config)
@@ -132,6 +138,8 @@ def main():
     print(f"  global IDs: {summary['global_ids']}")
     print(f"  throughput: {summary['throughput_fps']} fps")
     print(f"  real-time factor: {summary['real_time_factor']}")
+    print(f"  timeline speed: {summary.get('timeline_speed')}x real time")
+    print(f"  detector device: {summary.get('detector_device')}")
     print(f"  summary: {pipeline.run_dir / 'summary.json'}")
 
 

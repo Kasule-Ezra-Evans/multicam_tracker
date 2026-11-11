@@ -25,7 +25,7 @@ from ..reid import build_reid
 from ..plate_detector import build_plate_detector
 from ..ocr import build_ocr
 from ..plate_pipeline import process_car_crops
-from ..pipeline import resolve_reid_name, PERSON_ID_START, CAR_ID_START
+from ..pipeline import resolve_reid_name, resolve_model_name, PERSON_ID_START, CAR_ID_START
 
 DATA_DIR = PROJECT_ROOT / "data"
 WORKSPACE_PATH = DATA_DIR / "workspace.json"
@@ -148,18 +148,33 @@ class Workspace:
 
     # ---------------- model cache ----------------
     def _cached(self, key, builder):
-        """Build a component once and reuse it across requests."""
+        """Build a component once and reuse it across requests.
+
+        Keys include every setting that changes the built object (device,
+        sizes, thresholds), so a settings change never reuses a stale model.
+        The cache is small and is emptied before every analysis run.
+        """
         with self.lock:
             if key not in self._component_cache:
+                if len(self._component_cache) >= 8:
+                    self._component_cache.pop(next(iter(self._component_cache)))
                 self._component_cache[key] = builder()
             return self._component_cache[key]
+
+    def release_models(self):
+        """Drop cached preview/selection models (frees threads and memory)."""
+        with self.lock:
+            self._component_cache.clear()
+        import gc
+        gc.collect()
 
     def get_detector(self, config):
         """Cached object detector for the current config."""
         registry = load_registry()
-        name = config.get("detector", "yolo11n")
-        key = ("detector", name, config.get("imgsz"), config.get("conf"),
-               tuple(config.get("classes", [0, 2])))
+        name = resolve_model_name(registry, config.get("detector"), "detector")
+        key = ("detector", name, config.get("imgsz"), config.get("conf"), config.get("iou"),
+               tuple(config.get("classes", [0, 2])), config.get("device"),
+               config.get("rect_inference", True))
         entry = get_model(registry, name, model_type="detector")
         return self._cached(key, lambda: build_detector(entry, config))
 
@@ -169,28 +184,29 @@ class Workspace:
         name = resolve_reid_name(registry, config.get("reid" if domain == "person" else "vehicle_reid", "auto"), domain)
         if not name:
             return None
-        key = ("reid", domain, name)
+        size_key = "reid_input_size" if domain == "person" else "vehicle_reid_input_size"
+        key = ("reid", domain, name, config.get("device"), str(config.get(size_key)))
         entry = get_model(registry, name, "reid", domain)
         return self._cached(key, lambda: build_reid(entry, config, domain))
 
     def get_plate_detector(self, config):
         """Cached plate detector, or None when unavailable."""
         registry = load_registry()
-        name = config.get("plate_detector", "plate_yolov8n")
+        name = resolve_model_name(registry, config.get("plate_detector"), "plate_detector")
         entry = get_model(registry, name, model_type="plate_detector")
         if not entry or refresh_status(entry) != "ready":
             return None
-        key = ("plate_detector", name)
+        key = ("plate_detector", name, config.get("device"), config.get("conf"))
         return self._cached(key, lambda: build_plate_detector(entry, config))
 
     def get_ocr(self, config):
         """Cached OCR engine, or None when unavailable."""
         registry = load_registry()
-        name = config.get("ocr", "paddleocr")
+        name = resolve_model_name(registry, config.get("ocr"), "ocr")
         entry = get_model(registry, name, model_type="ocr")
         if not entry or refresh_status(entry) != "ready":
             return None
-        key = ("ocr", name)
+        key = ("ocr", name, config.get("paddleocr_mode"))
         def builder():
             try:
                 return build_ocr(entry, config)

@@ -11,7 +11,7 @@ from collections import OrderedDict
 
 import cv2
 
-from ..video import probe_video
+from ..video import probe_video, open_capture
 
 _LOCK = threading.RLock()
 _SOURCES = {}
@@ -32,7 +32,9 @@ class _Source:
         if self.cap is None or index < self.next_index or index > self.next_index + 60:
             if self.cap is not None:
                 self.cap.release()
-            self.cap = cv2.VideoCapture(self.path)
+            # iGPU hardware decoder when available: replay of several 1080p
+            # cameras otherwise keeps CPU cores busy just unpacking video.
+            self.cap, _ = open_capture(self.path, "auto")
             self.cap.set(cv2.CAP_PROP_POS_FRAMES, index)
             self.next_index = index
         while self.next_index < index:
