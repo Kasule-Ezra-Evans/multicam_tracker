@@ -32,3 +32,8 @@ terms; they are NOT included in this package. Obtain them yourself and read
 their licences. VeRi-776 is non-commercial, on request.
 
 The toolkit's own code is provided for research; no warranty.
+
+## Fonts
+
+- Inter (Rasmus Andersson) and Fraunces (Undercase Type), SIL Open Font License 1.1, bundled in `web/static/fonts/` from Google Fonts.
+- Inconsolata (Raph Levien), SIL Open Font License 1.1.

@@ -52,6 +52,7 @@ const Investigation = (() => {
   /* ---------------- open a finished run ---------------- */
   async function open(runId) {
     st.run = runId; st.gid = null; st.offset = 0;
+    history.replaceState(null, "", `#investigate/${encodeURIComponent(runId)}`);
     if (st.player) st.player.stop();
     showTab("investigate");
     const root = $("tab-investigate");
@@ -60,7 +61,7 @@ const Investigation = (() => {
       <div id="inv-targets"></div>
       <div id="inv-case" class="hidden"></div>
       <div id="inv-browser">
-        <h3 class="mt-8 text-sm font-semibold">Everyone found — filter to narrow down</h3>
+        <h3 class="mt-10 font-display text-xl">Everyone found</h3><p class="text-xs text-taupe">Filter to narrow down, then click a picture to open the case.</p>
         <div id="inv-filters" class="card mt-3"></div>
         <p id="inv-count" class="mt-3 text-sm text-taupe"></p>
         <div id="inv-people" class="mt-3" style="${GRID(160)}"></div>
@@ -86,7 +87,7 @@ const Investigation = (() => {
         or click any picture and “Find more like this” to follow someone.</div>`;
       return;
     }
-    box.innerHTML = `<h3 class="text-sm font-semibold">Who you selected — check it is the right person</h3>` + targets.map((t) => {
+    box.innerHTML = `<h3 class="font-display text-xl">Who you selected</h3><p class="text-xs text-taupe">Check it is the right person before relying on the results.</p>` + targets.map((t) => {
       const seen = t.cameras_seen.length;
       const status = t.found
         ? `<span class="badge-ok">Followed in ${seen} camera${seen === 1 ? "" : "s"}</span>`
@@ -180,7 +181,9 @@ const Investigation = (() => {
 
   /* ---------------- one case ---------------- */
   async function openCase(gid) {
+    if (st.gid !== gid) st.showAllTracks = false;
     st.gid = gid;
+    history.replaceState(null, "", `#investigate/${encodeURIComponent(st.run)}/${gid}`);
     if (st.player) st.player.stop();
     const box = $("inv-case");
     box.classList.remove("hidden");
@@ -195,47 +198,97 @@ const Investigation = (() => {
     const live = c.tracks.filter((t) => t.review !== "rejected");
     const visible = c.segments.reduce((a, s) => a + (s.end - s.start), 0);
     const firstCam = c.route[0]?.camera;
+    const nCams = Object.keys(st.cameras).length || Object.keys(c.dwell_seconds).length;
+    const bestTracks = Object.values(c.best_per_camera || {});
+    const hero = bestTracks.sort((a, b) => (b.boxes || 0) - (a.boxes || 0))[0];
+    const toCheck = c.tracks.filter((t) => t.uncertain && !t.review).length;
+    const colours = (() => {
+      const top = {}, bottom = {};
+      live.forEach((t) => { if (t.upper_color) top[t.upper_color] = (top[t.upper_color] || 0) + (t.boxes || 1); if (t.lower_color) bottom[t.lower_color] = (bottom[t.lower_color] || 0) + (t.boxes || 1); });
+      const best = (o) => Object.entries(o).sort((a, b) => b[1] - a[1])[0]?.[0];
+      return { top: best(top), bottom: best(bottom) };
+    })();
+    const noun = c.class === "person" ? "person" : "car";
     box.innerHTML = `
-      <div class="flex flex-wrap items-center gap-3">
-        <button class="btn-ghost text-xs" id="case-back">← Everyone</button>
-        <h3 class="text-lg font-semibold">${kindLabel(c.class)} #${gid}</h3>
-        <span class="text-sm text-taupe">${Object.keys(c.dwell_seconds).length} camera(s) · first ${esc(clock(cam(firstCam), c.first, true))} ·
-          last ${esc(clock(cam(c.route[c.route.length - 1]?.camera), c.last, true))} · visible ${duration(visible)}
-          ${c.plates.length ? "· plate " + esc(c.plates.join(", ")) : ""}</span>
-        <div class="ml-auto flex flex-wrap gap-2">
-          <button class="btn-primary text-xs" id="case-export">Export video of this ${c.class === "person" ? "person" : "car"}</button>
-          <a class="btn-ghost text-xs" target="_blank" href="/api/runs/${encodeURIComponent(st.run)}/case/${gid}/report">Case report</a>
+      <header class="flex flex-wrap items-end gap-4">
+        <div class="min-w-0 flex-1">
+          <button class="text-sm text-taupe hover:text-espresso" id="case-back">← Everyone found</button>
+          <h2 class="mt-1 text-4xl">${kindLabel(c.class)} #${gid}</h2>
         </div>
-      </div>
+        <a class="btn-ghost" target="_blank" href="/api/runs/${encodeURIComponent(st.run)}/case/${gid}/report">Case report</a>
+        <button class="btn-primary" id="case-export">Export video</button>
+      </header>
       <p id="case-export-status" class="mt-2 text-xs text-taupe"></p>
-      <div id="case-exports" class="mt-1 text-xs"></div>
+      <div id="case-exports" class="text-xs"></div>
 
-      <h4 class="mt-5 text-sm font-semibold">When and where — click a bar to watch that moment</h4>
-      <div class="card mt-2 overflow-auto" id="case-timeline"></div>
-      <div class="mt-2 flex flex-wrap items-center gap-2 text-sm" id="case-route"></div>
-
-      <h4 class="mt-5 text-sm font-semibold">Follow this ${c.class === "person" ? "person" : "car"} across cameras</h4>
-      <div class="card mt-2">
-        <div id="follow-panes" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px"></div>
-        <div class="mt-3 flex flex-wrap items-center gap-3">
-          <button id="follow-play" class="btn-primary" title="Play / pause (space bar)">▶ Play</button>
-          <button id="follow-prev" class="btn-ghost text-xs">⏮ Previous sighting</button>
-          <button id="follow-next" class="btn-ghost text-xs">Next sighting ⏭</button>
-          <label class="text-sm">Speed <select id="follow-speed" class="input" style="width:5rem"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select></label>
-          <span id="follow-label" class="text-sm text-taupe"></span>
-        </div>
+      <div class="mt-5 flex flex-wrap gap-3">
+        <div class="stat"><p class="stat-label">First seen</p><p class="stat-value">${esc(clock(cam(firstCam), c.first))}</p></div>
+        <div class="stat"><p class="stat-label">Last seen</p><p class="stat-value">${esc(clock(cam(c.route[c.route.length - 1]?.camera), c.last))}</p></div>
+        <div class="stat"><p class="stat-label">Visible for</p><p class="stat-value">${duration(visible)}</p></div>
+        <div class="stat"><p class="stat-label">Cameras</p><p class="stat-value">${Object.keys(c.dwell_seconds).length} of ${nCams}</p></div>
       </div>
 
-      <h4 class="mt-5 text-sm font-semibold">Every sighting${c.review_mode ? " — confirm or reject each match" : ""}</h4>
-      <div id="case-tracks" class="mt-2" style="${GRID(190)}"></div>
-      <div id="case-similar" class="mt-4"></div>
+      <div class="mt-5 flex flex-wrap items-start gap-5">
+        <section class="flex min-w-0 flex-col gap-5" style="flex:999 1 560px" aria-label="Follow player">
+          <div class="card p-3.5">
+            <div id="follow-panes" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px"></div>
+            <div class="mt-3.5 flex flex-wrap items-center gap-2.5">
+              <button id="follow-play" class="btn-primary" title="Play / pause (space bar)">▶ Play</button>
+              <button id="follow-prev" class="btn-ghost text-xs">Previous sighting</button>
+              <button id="follow-next" class="btn-ghost text-xs">Next sighting</button>
+              <label class="ml-1 flex items-center gap-2 text-xs text-taupe">Speed <select id="follow-speed" class="input" style="width:5rem;min-height:36px"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select></label>
+              <span id="follow-label" class="ml-auto text-xs text-taupe"></span>
+            </div>
+          </div>
+          <div class="card">
+            <div class="flex flex-wrap items-baseline gap-3">
+              <h3 class="font-display text-lg">When and where</h3>
+              <span class="text-xs text-taupe">Click a bar to watch that moment · striped = needs a check</span>
+            </div>
+            <div class="mt-3 overflow-auto" id="case-timeline"></div>
+            <div class="mt-3 flex flex-wrap items-center gap-2 text-sm" id="case-route"></div>
+          </div>
+        </section>
 
-      <h4 class="mt-6 text-sm font-semibold">Seen together with (same camera, same time)</h4>
-      <div id="case-companions" class="mt-2 flex flex-wrap gap-3"></div>
+        <aside class="flex flex-col gap-5" style="flex:1 1 320px" aria-label="Subject and sightings">
+          <div class="card">
+            <div class="flex gap-4">
+              ${hero ? `<img src="${hero.thumb}" alt="" class="h-36 w-24 shrink-0 rounded-xl bg-sand object-contain">` : `<div class="h-36 w-24 shrink-0 rounded-xl bg-sand"></div>`}
+              <div class="flex min-w-0 flex-1 flex-col gap-2">
+                <span class="badge-ok self-start">Followed in ${Object.keys(c.dwell_seconds).length} camera${Object.keys(c.dwell_seconds).length === 1 ? "" : "s"}</span>
+                ${live.some((t) => t.seeded) ? '<span class="badge-off self-start">Your selection</span>' : ""}
+                <div class="flex flex-wrap gap-1.5 text-xs">
+                  ${colours.top ? `<span class="rounded-md bg-sand px-2 py-1">${c.class === "person" ? "Top" : "Colour"} ${swatch(colours.top)} ${esc(colours.top)}</span>` : ""}
+                  ${colours.bottom ? `<span class="rounded-md bg-sand px-2 py-1">Trousers ${swatch(colours.bottom)} ${esc(colours.bottom)}</span>` : ""}
+                  ${c.plates.length ? `<span class="rounded-md bg-sand px-2 py-1 font-mono">${esc(c.plates.join(", "))}</span>` : ""}
+                </div>
+              </div>
+            </div>
+            ${hero ? `<button class="btn-ghost mt-4 w-full" id="case-more">Find more like this ${noun}</button>` : ""}
+          </div>
+          <div class="card">
+            <div class="flex items-baseline justify-between">
+              <h3 class="font-display text-lg">Sightings</h3>
+              <span class="text-xs ${toCheck ? "text-ochre" : "text-taupe"}">${toCheck ? toCheck + " to check" : live.length + " in this case"}</span>
+            </div>
+            ${c.review_mode ? "" : '<p class="mt-1 text-xs text-taupe">Automatic report: confirming was switched off for this analysis.</p>'}
+            <div id="case-tracks" class="mt-3 flex flex-col gap-2"></div>
+          </div>
+        </aside>
+      </div>
+
+      <div id="case-similar" class="mt-5"></div>
+
+      <h3 class="mt-8 font-display text-lg">Seen together with</h3>
+      <p class="text-xs text-taupe">Same camera, same time, for more than 2 seconds.</p>
+      <div id="case-companions" class="mt-3 flex flex-wrap gap-3"></div>
 
       <div id="case-experimental"></div>
-      <div class="card mt-6 text-xs text-taupe">Evidence: exported clips are fingerprinted (SHA-256) and listed in the case report.
-        <button class="btn-ghost text-xs" id="case-hash">Compute source video fingerprints</button> <span id="case-hash-status"></span></div>`;
+      <div class="card-flat mt-8 flex flex-wrap items-center gap-3 text-xs text-taupe">
+        <span>Evidence: exported videos are fingerprinted (SHA-256) and listed in the case report.</span>
+        <button class="btn-ghost text-xs" id="case-hash">Fingerprint the original videos</button> <span id="case-hash-status"></span>
+      </div>`;
+    if (hero && $("case-more")) $("case-more").onclick = () => showSimilar($("case-similar"), { track_key: hero.track_key }, c.global_id);
     $("case-back").onclick = closeCase;
     renderTimeline(c);
     renderRoute(c);
@@ -251,6 +304,7 @@ const Investigation = (() => {
   function closeCase() {
     if (st.player) st.player.stop();
     st.gid = null;
+    history.replaceState(null, "", `#investigate/${encodeURIComponent(st.run)}`);
     $("inv-case").classList.add("hidden");
     $("inv-browser").classList.remove("hidden");
     $("inv-targets").classList.remove("hidden");
@@ -260,17 +314,17 @@ const Investigation = (() => {
     if (!c.segments.length) { $("case-timeline").innerHTML = loading("No confirmed sightings."); return; }
     const pad = Math.max(5, (c.last - c.first) * 0.03);
     const start = c.first - pad, span = Math.max(1, c.last - c.first + 2 * pad);
-    const W = 900, LH = 26, X = 120;
+    const W = 900, LH = 30, X = 112;
     const uncertainTracks = new Set(c.tracks.filter((t) => t.uncertain && t.review !== "confirmed").map((t) => t.track_key));
-    let svg = `<svg viewBox="0 0 ${W + X + 10} ${lanes.length * LH + 34}" style="width:100%;min-width:640px" font-size="12" font-family="inherit">
-      <defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#e08a1e"/><line x1="0" y1="0" x2="0" y2="6" stroke="#fff" stroke-width="3"/></pattern></defs>`;
+    let svg = `<svg viewBox="0 0 ${W + X + 10} ${lanes.length * LH + 34}" style="width:100%;min-width:640px" font-size="15" font-family="inherit">
+      <defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#C9A07E"/><line x1="0" y1="0" x2="0" y2="6" stroke="#F4EFE7" stroke-width="3"/></pattern></defs>`;
     lanes.forEach((cid, row) => {
       const y = row * LH + 4;
-      svg += `<text x="0" y="${y + 15}" fill="#555">${esc(camName(cid)).slice(0, 16)}</text><rect x="${X}" y="${y}" width="${W}" height="${LH - 8}" rx="4" fill="#f3eee7"/>`;
+      svg += `<text x="0" y="${y + 17}" fill="#4A3D35">${esc(camName(cid)).slice(0, 14)}</text><rect x="${X}" y="${y}" width="${W}" height="${LH - 8}" rx="4" fill="#F4EFE7"/>`;
       c.segments.filter((s) => s.camera === cid).forEach((s, i) => {
         const x = X + ((s.start - start) / span) * W, w = Math.max(3, ((s.end - s.start) / span) * W);
         const unsure = s.tracks.some((k) => uncertainTracks.has(k));
-        svg += `<rect class="seg" data-t="${s.start}" x="${x.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${LH - 8}" rx="3" fill="${unsure ? "url(#hatch)" : "#e08a1e"}" style="cursor:pointer"><title>${esc(camName(cid))}: ${esc(clock(cam(cid), s.start))} – ${esc(clock(cam(cid), s.end))}${unsure ? " (uncertain match)" : ""}</title></rect>`;
+        svg += `<rect class="seg" data-t="${s.start}" x="${x.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${LH - 8}" rx="3" fill="${unsure ? "url(#hatch)" : "#A3704C"}" style="cursor:pointer"><title>${esc(camName(cid))}: ${esc(clock(cam(cid), s.start))} – ${esc(clock(cam(cid), s.end))}${unsure ? " (uncertain match)" : ""}</title></rect>`;
       });
     });
     const y = lanes.length * LH + 22, ref = cam(c.route[0].camera);
@@ -281,29 +335,36 @@ const Investigation = (() => {
   }
   function renderRoute(c) {
     $("case-route").innerHTML = c.route.map((r, i) => `${i ? '<span class="text-taupe">→</span>' : ""}
-      <button class="rounded-lg border border-line px-2 py-1 text-xs" data-seek="${r.start}">${esc(camName(r.camera))}<br>
+      <button class="rounded-xl border border-line bg-cream px-3 py-1.5 text-left text-xs hover:border-line-strong" data-seek="${r.start}"><span class="font-semibold">${esc(camName(r.camera))}</span><br>
       <span class="text-taupe">${esc(clock(cam(r.camera), r.start))} · ${duration(r.end - r.start)}</span></button>`).join(" ");
     $("case-route").querySelectorAll("[data-seek]").forEach((b) => b.addEventListener("click", () => st.player && st.player.seek(Number(b.dataset.seek))));
   }
   function renderTracks(c) {
-    $("case-tracks").innerHTML = c.tracks.map((t) => {
+    const how = { appearance: "matched by looks", plate: "matched by number plate", new: "first sighting" };
+    const needsCheck = (t) => t.uncertain && t.review !== "confirmed" && t.review !== "rejected";
+    const ordered = [...c.tracks].sort((a, b) => (needsCheck(b) - needsCheck(a)) || ((a.first || 0) - (b.first || 0)));
+    const shown = st.showAllTracks ? ordered : ordered.slice(0, 8);
+    $("case-tracks").innerHTML = shown.map((t) => {
       const rejected = t.review === "rejected";
+      const unsure = t.uncertain && t.review !== "confirmed" && !rejected;
       const conf = t.confidence != null ? `${(t.confidence * 100).toFixed(0)}%` : "–";
-      const how = { appearance: "looks alike", plate: "same plate", new: "first sighting" }[t.matched_by] || t.matched_by;
-      return `<div class="card p-2" style="${rejected ? "opacity:.45" : ""}">
-        <img src="${t.thumb}" alt="" loading="lazy" style="height:140px;width:100%;object-fit:contain;border-radius:6px;background:#f6f1ea">
-        <p class="mt-1 text-xs"><b>${esc(camName(t.camera))}</b> ${esc(clock(cam(t.camera), t.first))}<br>
-          <span class="text-taupe">${esc(how)} · match ${conf} ${swatch(t.upper_color)} ${swatch(t.lower_color)}</span>
-          ${t.uncertain && t.review !== "confirmed" ? '<br><span class="badge-warn">uncertain — check</span>' : ""}
-          ${t.review === "confirmed" ? '<br><span class="badge-ok">confirmed</span>' : ""}${rejected ? '<br><span class="badge-off">not this person</span>' : ""}</p>
-        <div class="mt-1 flex flex-wrap gap-1">
-          ${c.review_mode && !t.review ? `<button class="btn-ghost text-xs" data-review="confirmed" data-key="${esc(t.track_key)}">✓ Confirm</button>
-            <button class="btn-danger text-xs" data-review="rejected" data-key="${esc(t.track_key)}">✗ Not this person</button>` : ""}
-          ${c.review_mode && t.review ? `<button class="btn-ghost text-xs" data-review="clear" data-key="${esc(t.track_key)}">Undo</button>` : ""}
-          <button class="btn-ghost text-xs" data-similar="${esc(t.track_key)}">More like this</button>
-          <button class="btn-ghost text-xs" data-seek="${t.first}">Watch</button>
-        </div></div>`;
-    }).join("");
+      const state = t.review === "confirmed" ? '<span class="badge-ok">confirmed</span>'
+        : rejected ? '<span class="badge-off">not this person</span>' : unsure ? '<span class="badge-warn">check</span>' : "";
+      return `<div class="flex items-center gap-3 rounded-xl p-2 ${unsure ? "bg-ochre-soft/60" : "bg-cream"}" style="${rejected ? "opacity:.5" : ""}">
+        <button class="shrink-0" data-seek="${t.first}" title="Watch this sighting">
+          <img src="${t.thumb}" alt="" loading="lazy" class="h-16 w-12 rounded-lg bg-sand object-contain"></button>
+        <div class="min-w-0 flex-1">
+          <p class="flex flex-wrap items-center gap-1.5 text-sm font-semibold">${esc(camName(t.camera))} ${state}</p>
+          <p class="text-xs text-taupe" title="${esc(how[t.matched_by] || t.matched_by || "")}"><span class="font-mono">${esc(clock(cam(t.camera), t.first))}</span> · match ${conf}</p>
+          <button class="text-xs text-caramel-dark hover:underline" data-similar="${esc(t.track_key)}">More like this</button>
+        </div>
+        ${c.review_mode && !t.review ? `
+          <button class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-sage/25 bg-white text-sage hover:bg-sage-soft" aria-label="Confirm" title="Confirm" data-review="confirmed" data-key="${esc(t.track_key)}">✓</button>
+          <button class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-clay/25 bg-white text-clay hover:bg-clay-soft" aria-label="Not this person" title="Not this person" data-review="rejected" data-key="${esc(t.track_key)}">✕</button>` : ""}
+        ${c.review_mode && t.review ? `<button class="btn-ghost text-xs" data-review="clear" data-key="${esc(t.track_key)}">Undo</button>` : ""}
+      </div>`;
+    }).join("") + (ordered.length > 8 ? `<button class="btn-ghost text-xs mt-1" id="tracks-toggle">${st.showAllTracks ? "Show fewer" : `Show all ${ordered.length} sightings`}</button>` : "");
+    if ($("tracks-toggle")) $("tracks-toggle").onclick = () => { st.showAllTracks = !st.showAllTracks; renderTracks(c); };
     $("case-tracks").querySelectorAll("[data-review]").forEach((b) => b.addEventListener("click", async () => {
       try {
         await jsonPost(`/api/runs/${encodeURIComponent(st.run)}/review`, { track_key: b.dataset.key, verdict: b.dataset.review, global_id: c.global_id });
@@ -454,9 +515,9 @@ const Investigation = (() => {
       const b = this.box(camId, p.shown);
       if (!b) return;
       const scale = p.img.naturalWidth / (Number(cam(camId).width) || p.img.naturalWidth);
-      ctx.strokeStyle = "#ff9d00"; ctx.lineWidth = 3;
+      ctx.strokeStyle = "#D39A6A"; ctx.lineWidth = 3;
       ctx.strokeRect(b[0] * scale, b[1] * scale, (b[2] - b[0]) * scale, (b[3] - b[1]) * scale);
-      ctx.fillStyle = "#ff9d00"; ctx.font = "bold 16px sans-serif";
+      ctx.fillStyle = "#D39A6A"; ctx.font = "bold 16px sans-serif";
       ctx.fillText(`#${this.gid}`, b[0] * scale, Math.max(16, b[1] * scale - 5));
     }
     render() {

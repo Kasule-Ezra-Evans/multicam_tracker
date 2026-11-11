@@ -2,32 +2,77 @@
 @tailwind components;
 @tailwind utilities;
 
+/* "Studio" design system. Every screen uses these few classes, so the whole
+   app shares one calm look: white cards on cream, caramel for the one main
+   action, quiet borders, Fraunces headings, Inter text, Inconsolata numbers. */
+
 @layer base {
-  html { font-family: Inconsolata, ui-monospace, monospace; }
+  html { font-family: Inter, system-ui, "Segoe UI", sans-serif; font-feature-settings: "cv11", "ss01"; }
   body { @apply bg-cream text-espresso antialiased; }
-  h1, h2, h3 { @apply text-espresso font-semibold; }
+  h1, h2 { @apply font-display font-semibold tracking-tight text-espresso; }
+  h3, h4, h5 { @apply font-semibold text-espresso; }
+  h2 { @apply text-3xl; }
+  a { @apply text-caramel-dark; }
+  :focus-visible { @apply outline-none ring-2 ring-caramel/50 ring-offset-2 ring-offset-cream; }
+  ::selection { @apply bg-caramel-soft; }
 }
 
 @layer components {
-  .card { @apply bg-card rounded-xl2 shadow-soft border border-line p-5; }
-  .btn { @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold
-          transition-colors cursor-pointer select-none; }
-  .btn-primary { @apply btn bg-caramel text-white hover:bg-caramel-dark; }
-  .btn-ghost { @apply btn bg-white text-espresso border border-line hover:border-caramel hover:text-caramel; }
-  .btn-danger { @apply btn bg-white text-red-700 border border-red-200 hover:bg-red-50; }
-  .btn:disabled { @apply opacity-50 cursor-not-allowed; }
-  .field-label { @apply block text-xs font-semibold uppercase tracking-wide text-taupe mb-1; }
-  .input { @apply w-full rounded-lg border border-line bg-white px-3 py-2 text-sm text-espresso
-           focus:outline-none focus:ring-2 focus:ring-caramel/40 focus:border-caramel; }
-  .badge { @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold; }
-  .badge-ok { @apply badge bg-green-100 text-green-800; }
-  .badge-warn { @apply badge bg-amber-100 text-amber-800; }
-  .badge-off { @apply badge bg-stone-200 text-stone-600; }
-  .step-btn { @apply flex items-center rounded-lg px-2 py-1.5 text-taupe hover:text-caramel; }
-  .step-dot { @apply flex h-8 w-8 items-center justify-center rounded-full text-sm font-bold border-2; }
-  .step-active { @apply step-dot bg-caramel text-white border-caramel; }
-  .step-idle { @apply step-dot bg-white text-taupe border-line; }
-  .step-done { @apply step-dot bg-green-100 text-green-800 border-green-300; }
+  /* surfaces */
+  .card { @apply rounded-2xl border border-line bg-card p-5 shadow-soft; }
+  .card-flat { @apply rounded-2xl border border-line bg-card p-5; }
+  .panel-intro { @apply mt-2 max-w-3xl text-sm leading-relaxed text-taupe; }
+  .eyebrow { @apply text-[11px] font-semibold uppercase tracking-[0.08em] text-taupe; }
+  .stat { @apply flex-1 rounded-2xl border border-line bg-card px-5 py-4; }
+  .stat-label { @apply text-xs text-taupe; }
+  .stat-value { @apply mt-1 font-mono text-2xl font-semibold text-espresso; }
+  .time { @apply font-mono; }
+
+  /* buttons: one primary per area, the rest quiet */
+  .btn { @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-medium
+          transition-colors duration-150 cursor-pointer select-none; }
+  .btn-primary { @apply btn bg-caramel font-semibold text-white hover:bg-caramel-dark; }
+  .btn-ghost { @apply btn border border-line bg-white text-espresso hover:border-line-strong hover:bg-sand; }
+  .btn-danger { @apply btn border border-clay/25 bg-white text-clay hover:bg-clay-soft; }
+  .btn-dark { @apply btn bg-espresso font-semibold text-cream hover:bg-ink; }
+  .btn.text-xs, .btn-primary.text-xs, .btn-ghost.text-xs, .btn-danger.text-xs { @apply min-h-[36px] rounded-lg px-3; }
+  .btn:disabled, .btn-primary:disabled, .btn-ghost:disabled, .btn-danger:disabled { @apply cursor-not-allowed opacity-50; }
+  .icon-btn { @apply inline-flex h-11 w-11 items-center justify-center rounded-full bg-espresso text-cream hover:bg-ink; }
+
+  /* forms */
+  .field-label { @apply mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-taupe; }
+  .input { @apply min-h-[44px] w-full rounded-xl border border-line bg-white px-3.5 py-2 text-sm text-espresso
+           placeholder:text-taupe-light focus:border-caramel focus:outline-none focus:ring-2 focus:ring-caramel/30; }
+  select.input { @apply pr-8; }
+
+  /* status labels: words first, muted colours */
+  .badge { @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold; }
+  .badge-ok { @apply badge bg-sage-soft text-sage; }
+  .badge-warn { @apply badge bg-ochre-soft text-ochre; }
+  .badge-off { @apply badge bg-sand text-taupe; }
+  .badge-bad { @apply badge bg-clay-soft text-clay; }
+
+  /* sidebar navigation */
+  .side { @apply flex w-full flex-col gap-7 border-b border-line bg-sand px-4 py-6
+          lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:shrink-0 lg:overflow-y-auto lg:border-b-0 lg:border-r; }
+  .side-group { @apply flex flex-col gap-0.5; }
+  .side-title { @apply eyebrow px-3 pb-2; }
+  .step-btn { @apply flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-ink
+              transition-colors hover:bg-white/70; }
+  .step-btn.is-active { @apply bg-white font-semibold text-espresso shadow-ring; }
+  .step-dot { @apply flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[11px] font-semibold; }
+  .step-active { @apply step-dot bg-caramel text-white; }
+  .step-idle { @apply step-dot border border-line-strong text-taupe; }
+  .step-done { @apply step-dot bg-sage-soft text-sage; }
+
+  /* segmented tabs */
+  .tab-btn { @apply rounded-lg px-4 py-2 text-sm font-medium; }
+  .tab-btn.btn-primary { @apply min-h-0 bg-white text-espresso shadow-ring hover:bg-white; }
+  .tab-btn.btn-ghost { @apply min-h-0 border-0 bg-transparent text-taupe hover:bg-white/60 hover:text-espresso; }
+  .tabs { @apply inline-flex gap-1 rounded-xl bg-sand p-1; }
+
+  /* timeline lanes */
+  .lane-track { @apply relative h-4 flex-1 rounded-md bg-sand; }
 
   /* Hover tooltip: put class="tip" and data-tip="explanation" on any element. */
   .tip { @apply relative; }

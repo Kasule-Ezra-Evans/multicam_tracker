@@ -69,6 +69,19 @@ python evaluate.py --run runs/<name> --ground-truth ground_truth
 python view.py                                  # opens the web replay viewer
 ```
 
+## Interface ("Studio" design)
+
+A calm light workspace in the caramel / cream / espresso palette: a sidebar with
+the workflow in order (Footage, Who to follow, Settings, Analyse, Investigate)
+and the research tools apart (Compare settings, Model library). Fraunces is used
+for headings, Inter for text and Inconsolata for times and numbers. Fonts are
+bundled, so nothing loads from the internet. Status is shown in words with
+muted colours (confirmed, check, not this person). Each case has a link
+(`#investigate/<analysis>/<id>`) that opens it directly. The stylesheet is
+Tailwind, compiled to `web/static/tailwind.css`:
+
+    npx tailwindcss@3.4.17 -c web/build/tailwind.config.js -i web/build/input.css -o web/static/tailwind.css --minify
+
 ## Selecting people in crowds
 
 A click is checked on the **exact frame on screen** with a dedicated

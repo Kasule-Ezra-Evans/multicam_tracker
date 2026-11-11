@@ -50,10 +50,14 @@ function download(filename, blobOrUrl) {
 const STEPS = ["upload", "select", "models", "run", "results", "compare"];
 const stepDone = { upload: false, select: false, models: false, run: false, results: false };
 function showStep(name) {
+  if (name !== "results" && location.hash) history.replaceState(null, "", location.pathname);
   STEPS.forEach((s) => $("panel-" + s).classList.toggle("hidden", s !== name));
-  document.querySelectorAll("#stepper .step-btn").forEach((b) => {
+  document.querySelectorAll("#stepper .step-btn[data-step]").forEach((b) => {
     const dot = b.querySelector("[data-dot]");
-    dot.className = "step-dot " + (b.dataset.step === name ? "step-active" : stepDone[b.dataset.step] ? "step-done" : "step-idle");
+    const active = b.dataset.step === name;
+    b.classList.toggle("is-active", active);
+    b.setAttribute("aria-current", active ? "page" : "false");
+    dot.className = (active ? "step-active" : stepDone[b.dataset.step] ? "step-done" : "step-idle");
   });
   if (name === "select") refreshTargetCameras();
   if (name === "models") refreshModelCards();
@@ -62,7 +66,15 @@ function showStep(name) {
   if (name === "compare") refreshComparePanel();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
-document.querySelectorAll("#stepper .step-btn").forEach((b) => b.addEventListener("click", () => showStep(b.dataset.step)));
+document.querySelectorAll("#stepper .step-btn[data-step]").forEach((b) => b.addEventListener("click", () => showStep(b.dataset.step)));
+// Sidebar card: what this computer offers (fetched once).
+api("/api/hardware").then((h) => {
+  const acc = Object.keys(h.openvino_devices || {}).filter((d) => d !== "CPU");
+  const names = acc.map((d) => (d.startsWith("GPU") ? "graphics chip" : d === "NPU" ? "NPU" : d));
+  $("side-hardware-text").textContent = names.length
+    ? `Uses the ${names.join(" and ")} as well as the processor.`
+    : "Uses the processor only (no graphics chip or NPU found).";
+}).catch(() => { $("side-hardware-text").textContent = "Runs privately on this computer."; });
 document.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => showStep(b.dataset.goto)));
 
 /* ---------------- friendly model statuses ---------------- */
@@ -183,6 +195,9 @@ async function refreshCameras() {
         </div>
         <button class="btn-danger text-xs" data-del="${camera.id}">Remove</button>
       </div>
+      <details class="mt-3 rounded-xl bg-cream px-3 py-2">
+      <summary class="cursor-pointer text-xs font-semibold text-ink">Camera settings
+        <span class="font-normal text-taupe">· offset ${camera.start_offset_seconds || 0} s · size ${camera.imgsz || "auto"} · ${camera.recording_start ? "clock " + escapeHtml(camera.recording_start.slice(0, 16).replace("T", " ")) : "clip time"}</span></summary>
       <label class="tip mt-2 block text-xs text-taupe" data-tip="Shift this camera's clock to line it up with the others if the recordings do not start at the same moment. Usually leave at 0.">
         Start offset (s)
         <input type="number" step="0.1" value="${camera.start_offset_seconds}" data-offset="${camera.id}" class="input mt-1 text-xs">
@@ -197,7 +212,8 @@ async function refreshCameras() {
       <label class="tip mt-2 block text-xs text-taupe" data-tip="Real date and time of this video's first frame, so results show clock times. Filled in automatically when the file says it; otherwise type it, or leave empty to show time into the clip.">
         Recording started at ${camera.recording_start_source === "metadata" ? "(from the file)" : camera.recording_start ? "(typed)" : "(unknown: clip time is used)"}
         <input type="datetime-local" step="1" value="${(camera.recording_start || "").slice(0, 19)}" data-start="${camera.id}" class="input mt-1 text-xs">
-      </label>`;
+      </label>
+      </details>`;
     list.appendChild(card);
   });
   list.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
@@ -659,7 +675,7 @@ async function refreshReplayRuns() {
   const prev = select.value;
   select.innerHTML = runs.map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name || r.id)}</option>`).join("");
   if (prev && runs.some((r) => r.id === prev)) select.value = prev;
-  if (runs.length && !$("summary-cards").children.length) loadReplay();
+  if (runs.length && !Investigation.state.run) loadReplay();
 }
 $("replay-load").addEventListener("click", loadReplay);
 function maxDuration() { return Math.max(...replay.cameras.map((c) => (c.duration || 0) + (c.start_offset || 0)), 1); }
@@ -1327,4 +1343,17 @@ $("rr-run").addEventListener("click", async () => {
 });
 
 /* ---------------- init ---------------- */
-refreshCameras().then(() => showStep("upload"));
+async function openFromLink() {
+  // #investigate/<analysis id>/<person or car id>: open that case directly.
+  const match = location.hash.match(/^#investigate\/([^/]+)(?:\/(\d+))?/);
+  if (!match) return false;
+  const run = decodeURIComponent(match[1]);
+  Investigation.state.run = run;  // stops the automatic "open the latest analysis"
+  showStep("results");
+  await refreshReplayRuns();
+  $("replay-run").value = run;
+  await Investigation.open(run);
+  if (match[2]) await Investigation.openCase(Number(match[2]));
+  return true;
+}
+refreshCameras().then(async () => { if (!(await openFromLink().catch(() => false))) showStep("upload"); });

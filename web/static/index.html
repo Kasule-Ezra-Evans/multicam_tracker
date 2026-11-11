@@ -4,42 +4,60 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Multi-Camera Tracker</title>
-  <link rel="stylesheet" href="/static/fonts.css?v=1">
-  <link rel="stylesheet" href="/static/tailwind.css?v=3">
+  <link rel="stylesheet" href="/static/fonts.css?v=2">
+  <link rel="stylesheet" href="/static/tailwind.css?v=5">
 </head>
 <body class="min-h-screen">
+<div class="flex min-h-screen flex-col lg:flex-row">
 
-  <!-- Header -->
-  <header class="sticky top-0 z-40 border-b border-line bg-cream/90 backdrop-blur">
-    <div class="mx-auto flex max-w-6xl items-center gap-4 px-6 py-3">
-      <div>
-        <h1 class="text-lg leading-tight">Multi-Camera Tracker</h1>
-        <p class="text-xs text-taupe">Track people &amp; cars across cameras — runs privately on this computer</p>
+  <!-- Sidebar: the workflow in order, research tools apart -->
+  <aside class="side" aria-label="Main">
+    <div class="flex items-center gap-3 px-2">
+      <div class="flex h-9 w-9 items-center justify-center rounded-[10px] bg-espresso">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FBF9F4" stroke-width="1.8" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"></rect><path d="M16 10l5-3v10l-5-3"></path></svg>
       </div>
-      <nav class="ml-auto flex flex-wrap items-center gap-1" id="stepper">
-        <button data-step="upload"  class="step-btn"><span class="step-dot step-active" data-dot="upload">1</span><span class="ml-2 text-sm">Upload</span></button>
-        <button data-step="select"  class="step-btn"><span class="step-dot step-idle" data-dot="select">2</span><span class="ml-2 text-sm">Select</span></button>
-        <button data-step="models"  class="step-btn"><span class="step-dot step-idle" data-dot="models">3</span><span class="ml-2 text-sm">Models</span></button>
-        <button data-step="run"     class="step-btn"><span class="step-dot step-idle" data-dot="run">4</span><span class="ml-2 text-sm">Analyse</span></button>
-        <button data-step="results" class="step-btn"><span class="step-dot step-idle" data-dot="results">5</span><span class="ml-2 text-sm">Results</span></button>
-        <button data-step="compare" class="step-btn"><span class="step-dot step-idle" data-dot="compare">6</span><span class="ml-2 text-sm">Compare</span></button>
-      </nav>
-      <button id="open-library" class="btn-ghost text-xs">Model library</button>
+      <div>
+        <p class="font-display text-lg font-semibold leading-tight tracking-tight">Multicam</p>
+        <p class="text-[11px] text-taupe">Post-incident analysis</p>
+      </div>
     </div>
-  </header>
+    <nav id="stepper" class="flex flex-col gap-7">
+      <div class="side-group">
+        <p class="side-title">Workflow</p>
+        <button data-step="upload" class="step-btn"><span class="step-dot step-active" data-dot="upload">1</span>Footage</button>
+        <button data-step="select" class="step-btn"><span class="step-dot step-idle" data-dot="select">2</span>Who to follow</button>
+        <button data-step="models" class="step-btn"><span class="step-dot step-idle" data-dot="models">3</span>Settings</button>
+        <button data-step="run" class="step-btn"><span class="step-dot step-idle" data-dot="run">4</span>Analyse</button>
+        <button data-step="results" class="step-btn"><span class="step-dot step-idle" data-dot="results">5</span>Investigate</button>
+      </div>
+      <div class="side-group">
+        <p class="side-title">Research</p>
+        <button data-step="compare" class="step-btn"><span class="step-dot step-idle" data-dot="compare">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"></path></svg></span>Compare settings</button>
+        <button id="open-library" class="step-btn"><span class="step-dot step-idle">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4 5h6v14H4zM14 5h6v14h-6z"></path></svg></span>Model library</button>
+      </div>
+    </nav>
+    <div id="side-hardware" class="mt-auto rounded-xl border border-line bg-white p-3.5">
+      <p class="text-xs font-semibold">This computer</p>
+      <p id="side-hardware-text" class="mt-1 text-xs leading-relaxed text-taupe">Checking…</p>
+    </div>
+  </aside>
 
-  <main class="mx-auto max-w-6xl px-6 py-8">
+  <main class="min-w-0 flex-1 px-5 py-8 sm:px-8 lg:px-10">
+   <div class="mx-auto max-w-6xl">
 
     <!-- STEP 1 : UPLOAD -->
     <section id="panel-upload" class="panel">
-      <h2 class="text-xl">1 · Add your camera videos</h2>
+      <p class="eyebrow">Step 1 · Footage</p>
+      <h2 class="mt-1">Add your camera videos</h2>
       <p class="mt-1 text-sm text-taupe">Upload one recording per camera. Everything stays on this computer.
         You can add 1 camera or many — the more overlapping cameras, the better the cross-camera tracking.</p>
       <div class="card mt-5">
         <div class="grid gap-4 md:grid-cols-[1fr_220px_auto] md:items-end">
           <div>
             <label class="field-label" for="video-file">Video file</label>
-            <input id="video-file" type="file" accept="video/*" class="input">
+            <input id="video-file" type="file" accept="video/*" class="input py-1.5 file:mr-3 file:rounded-lg file:border-0 file:bg-sand file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-espresso hover:file:bg-line">
           </div>
           <div>
             <label class="field-label" for="camera-name">Camera name (optional)</label>
@@ -66,7 +84,8 @@
 
     <!-- STEP 2 : SELECT -->
     <section id="panel-select" class="panel hidden">
-      <h2 class="text-xl">2 · Click the people &amp; cars you care about <span class="text-sm font-normal text-taupe">(optional)</span></h2>
+      <p class="eyebrow">Step 2 · Who to follow · optional</p>
+      <h2 class="mt-1">Click the people and cars you care about</h2>
       <p class="mt-1 text-sm text-taupe">Play the video, <b>pause</b> on a clear frame, then click directly on a person or car.
         The app remembers their look (and reads a car's plate) and follows them in every camera.
         Skip this step to simply track <i>everything</i> that appears.</p>
@@ -112,7 +131,8 @@
 
     <!-- STEP 3 : MODELS -->
     <section id="panel-models" class="panel hidden">
-      <h2 class="text-xl">3 · Choose how the analysis works</h2>
+      <p class="eyebrow">Step 3 · Settings</p>
+      <h2 class="mt-1">Choose how the analysis works</h2>
       <p class="mt-1 text-sm text-taupe">Sensible defaults are pre-selected. Hover any item for a plain-English
         explanation. Green = ready to use now.</p>
       <div class="mt-4 flex flex-wrap items-center gap-2">
@@ -137,7 +157,8 @@
 
     <!-- STEP 4 : RUN -->
     <section id="panel-run" class="panel hidden">
-      <h2 class="text-xl">4 · Run the analysis</h2>
+      <p class="eyebrow">Step 4 · Analyse</p>
+      <h2 class="mt-1">Run the analysis</h2>
       <p class="mt-1 text-sm text-taupe">The app analyses your selected object types on CPU and matches them
         across cameras. The People only preset skips cars and plate reading.</p>
       <div class="card mt-5">
@@ -165,7 +186,7 @@
     <!-- STEP 5 : RESULTS -->
     <section id="panel-results" class="panel hidden">
       <div class="flex flex-wrap items-center gap-3">
-        <h2 class="text-xl">5 · Results</h2>
+        <div><p class="eyebrow">Step 5 · Investigate</p><h2 class="mt-1">Results</h2></div>
         <span id="replay-analysis-name" class="text-sm text-taupe"></span>
         <select id="replay-run" class="input w-64"></select>
         <button id="replay-load" class="btn-ghost">Load</button>
@@ -175,7 +196,7 @@
         </div>
       </div>
 
-      <div class="mt-5 flex gap-2" role="tablist">
+      <div class="tabs mt-6" role="tablist">
         <button class="tab-btn btn-primary" data-tab="investigate">Investigation</button>
         <button class="tab-btn btn-ghost" data-tab="research">Research &amp; performance</button>
       </div>
@@ -239,7 +260,8 @@
     </section>
     <!-- STEP 6 : COMPARE -->
     <section id="panel-compare" class="panel hidden">
-      <h2 class="text-xl">6 · Compare models on the same footage</h2>
+      <p class="eyebrow">Research</p>
+      <h2 class="mt-1">Compare settings on the same footage</h2>
       <p class="mt-1 text-sm text-taupe">Pick one part of the system to change, choose two or more options, and the app
         re-analyses the <i>same</i> videos once per option. You then see speed, memory and what each found, side by side,
         with a plain-English recommendation.</p>
@@ -287,13 +309,15 @@
       </div>
       <div id="rr-results" class="mt-4"></div>
     </section>
+   </div>
   </main>
+</div>
 
   <!-- Model library (advanced) -->
   <div id="library" class="fixed inset-0 z-50 hidden overflow-auto bg-espresso/40 p-6">
     <div class="mx-auto max-w-4xl rounded-xl2 bg-cream p-6 shadow-soft">
       <div class="flex items-center gap-3">
-        <h2 class="text-lg">Model library</h2>
+        <h2 class="text-2xl">Model library</h2>
         <button id="close-library" class="btn-ghost ml-auto text-xs">Close</button>
       </div>
       <p class="mt-1 text-sm text-taupe">Every model the app can use, with its real status. “Needs download” models can
@@ -307,8 +331,8 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=10"></script>
-  <script src="/static/investigate.js?v=2"></script>
+  <script src="/static/app.js?v=12"></script>
+  <script src="/static/investigate.js?v=5"></script>
   <script src="/static/experimental.js?v=1"></script>
 </body>
 </html>

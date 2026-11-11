@@ -256,18 +256,18 @@ def export_person_clip(index, gid, out_path, fps=8, padding=2.0, width=1280, hei
                         i = min(bisect.bisect_left(times[camera], t), len(times[camera]) - 1)
                         unsure = keys_at[camera][i] in uncertain_keys
                         x1, y1, x2, y2 = [int(v * scale) for v in box]
-                        color = (0, 220, 255) if unsure else (0, 165, 255)
+                        color = (120, 190, 230) if unsure else (106, 154, 211)
                         cv2.rectangle(pane, (x1 + ox, y1 + oy), (x2 + ox, y2 + oy), color, 3)
                         cv2.putText(pane, f"#{gid}", (x1 + ox, max(18, y1 + oy - 6)),
                                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv2.LINE_AA)
                     _caption(pane, f"{meta.get('name', camera)}  {clock_text(meta, t, True)}", 24)
                     if unsure:
-                        _caption(pane, "uncertain match - check", pane_h - 12, color=(0, 220, 255))
+                        _caption(pane, "uncertain match - check", pane_h - 12, color=(120, 190, 230))
                     x = (slot % cols) * pane_w
                     y = (slot // cols) * pane_h if len(visible) > 2 else (
                         0 if len(visible) == 1 else (height - pane_h) // 2)
                     canvas[y:y + pane_h, x:x + pane_w] = pane
-                _caption(canvas, f"{label} #{gid}", height - 14, color=(0, 165, 255), scale=0.55)
+                _caption(canvas, f"{label} #{gid}", height - 14, color=(106, 154, 211), scale=0.55)
                 encoder.write(canvas)
                 written += 1
                 if progress and written % 10 == 0:

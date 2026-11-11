@@ -1017,7 +1017,7 @@ class Pipeline:
                 x1, y1, x2, y2 = [int(v) for v in target["box"]]
                 crop = frame[max(0, y1):max(y1 + 1, y2), max(0, x1):max(x1 + 1, x2)].copy()
                 marked = frame.copy()
-                cv2.rectangle(marked, (x1, y1), (x2, y2), (0, 200, 255), 4)
+                cv2.rectangle(marked, (x1, y1), (x2, y2), (106, 154, 211), 4)
                 scale = 960.0 / marked.shape[1]
                 marked = cv2.resize(marked, (960, int(marked.shape[0] * scale)), interpolation=cv2.INTER_AREA)
                 cv2.imwrite(str(folder / f"{target['id']}_frame.jpg"), marked)
@@ -1050,9 +1050,9 @@ class Pipeline:
         for det in mine:
             gid = tracks[det["track_id"]]["global_id"]
             x1, y1, x2, y2 = [int(v * scale) for v in det["box"]]
-            cv2.rectangle(small, (x1, y1), (x2, y2), (0, 165, 255), 3)
+            cv2.rectangle(small, (x1, y1), (x2, y2), (106, 154, 211), 3)
             cv2.putText(small, f"#{gid}", (x1, max(16, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
-                        (0, 165, 255), 2, cv2.LINE_AA)
+                        (106, 154, 211), 2, cv2.LINE_AA)
         name = f"{camera_id}.jpg" if mine else f"{camera_id}_overview.jpg"
         self.logger.save_image(self.run_dir / "live" / name, small)
 
