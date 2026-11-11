@@ -18,7 +18,7 @@ import numpy as np
 from ..config import PROJECT_ROOT, load_config, save_yaml, load_yaml
 from ..registry import (load_registry, get_model, models_of_type, refresh_status,
                         weights_path)
-from ..video import probe_video, frame_at
+from ..video import probe_video, frame_at, recording_start
 from ..selection import crop_box
 from ..detectors import build_detector, VEHICLE_CLASSES
 from ..reid import build_reid
@@ -93,6 +93,7 @@ class Workspace:
             "id": camera_id, "name": name or Path(safe_name).stem,
             "path": str(path), "filename": safe_name,
             "start_offset_seconds": 0.0, "info": info, "external": False,
+            **self._start_fields(path),
         }
         with self.lock:
             self.cameras.append(camera)
@@ -115,11 +116,33 @@ class Workspace:
             "id": camera_id, "name": name or path.stem,
             "path": str(path), "filename": path.name,
             "start_offset_seconds": 0.0, "info": info, "external": True,
+            **self._start_fields(path),
         }
         with self.lock:
             self.cameras.append(camera)
             self.save()
         return camera
+
+    @staticmethod
+    def _start_fields(path):
+        start = recording_start(path)
+        return {"recording_start": start, "recording_start_source": "metadata" if start else None}
+
+    def set_recording_start(self, camera_id, value):
+        """Set (ISO text) or clear (None/"") a camera's wall-clock start time."""
+        from datetime import datetime
+        with self.lock:
+            camera = self.get_camera(camera_id)
+            if camera is None:
+                return None
+            if value:
+                stamp = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+                camera["recording_start"] = stamp.isoformat()
+                camera["recording_start_source"] = "user"
+            else:
+                camera.update(self._start_fields(camera["path"]))
+            self.save()
+            return camera
 
     def get_camera(self, camera_id):
         """Return one camera or None."""

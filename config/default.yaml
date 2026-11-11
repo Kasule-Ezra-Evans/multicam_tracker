@@ -32,6 +32,7 @@ reid_async: true           # Re-ID/plates on a background worker (results identi
 reid_apply_lag_frames: 30  # each Re-ID result is applied exactly this many steps after it was
                            # requested -> identical results on every run, whatever the device speed
 reid_batch_tracks: 48      # tracks embedded together in one model call
+review_matches: true       # results show Confirm / Not this person on every sighting (false = fully automatic)
 person_id_timing: early    # early = decide after min_track_frames | at_end = when the track ends
 async_logging: true        # CSV/thumbnail writing on a background thread
 rect_inference: true       # 16:9 frames -> 480x288 detector input instead of 480x480

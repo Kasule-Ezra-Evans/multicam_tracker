@@ -29,7 +29,7 @@ TRACK_FIELDS = ["camera", "frame_index", "timestamp", "class", "track_key",
                 "x1", "y1", "x2", "y2", "global_id"]
 IDENTITY_FIELDS = ["track_key", "global_id", "class", "cameras", "first_time", "last_time",
                    "matched_by", "match_distance", "margin", "uncertain", "low_evidence",
-                   "plate_unreadable", "plate_text", "seeded_target"]
+                   "plate_unreadable", "plate_text", "seeded_target", "upper_color", "lower_color"]
 PLATE_FIELDS = ["track_key", "camera", "raw_text", "corrected_text", "confidence",
                 "plate_score", "straightness", "corners_found", "segments_found",
                 "segments_expected", "crop_file"]
@@ -159,7 +159,8 @@ class RunLogger:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.frames = CsvBuffer(self.run_dir / "frames.csv", FRAME_FIELDS)
         self.tracks = CsvBuffer(self.run_dir / "tracks.csv", TRACK_FIELDS, chunk_rows=5000)
-        self.identities = CsvBuffer(self.run_dir / "identities.csv", IDENTITY_FIELDS, chunk_rows=200)
+        # Small chunks: the live run view shows new people within seconds.
+        self.identities = CsvBuffer(self.run_dir / "identities.csv", IDENTITY_FIELDS, chunk_rows=20)
         self.plates = CsvBuffer(self.run_dir / "plates.csv", PLATE_FIELDS, chunk_rows=200)
         self.system = CsvBuffer(self.run_dir / "system.csv", SYSTEM_FIELDS, chunk_rows=30)
         self.embeddings = CsvBuffer(self.run_dir / "track_embeddings.csv", EMBEDDING_FIELDS, chunk_rows=200)
@@ -178,6 +179,8 @@ class RunLogger:
         self.wall_start = time.perf_counter()
         self.writer_busy_ms = 0.0
         self._async = bool(async_io)
+        self._emb_bin = None
+        self._emb_idx = None
         self._closed = False
         self._error = None
         if self._async:
@@ -198,6 +201,15 @@ class RunLogger:
         if kind in self._buffers:
             row = op[1]
             if kind == "embedding" and isinstance(row, dict) and isinstance(row.get("embedding"), np.ndarray):
+                # Binary copy for fast search ("find more like this"): float32
+                # rows in embeddings.f32, one line per row in embeddings_index.csv.
+                vector = row["embedding"].astype(np.float32)
+                if self._emb_bin is None:
+                    self._emb_bin = open(self.run_dir / "embeddings.f32", "wb")
+                    self._emb_idx = open(self.run_dir / "embeddings_index.csv", "w", newline="", encoding="utf-8")
+                    self._emb_idx.write("track_key,class,global_id,dim\n")
+                self._emb_bin.write(vector.tobytes())
+                self._emb_idx.write(f"{row['track_key']},{row['class']},{row['global_id']},{vector.size}\n")
                 row = dict(row)
                 row["embedding"] = ";".join(f"{v:.6f}" for v in row["embedding"].tolist())
             self._buffers[kind].add(row)
@@ -213,6 +225,9 @@ class RunLogger:
         elif kind == "flush":
             for buffer in self._buffers.values():
                 buffer.flush()
+            for handle in (self._emb_bin, self._emb_idx):
+                if handle is not None:
+                    handle.flush()
 
     def _writer_loop(self):
         while True:
@@ -290,6 +305,9 @@ class RunLogger:
             self._thread.join()
         for buffer in self._buffers.values():
             buffer.close()
+        for handle in (self._emb_bin, self._emb_idx):
+            if handle is not None:
+                handle.close()
 
     # ------------------------------------------------------------ summary
     def write_summary(self, manifest, system_rows=None, extra=None):

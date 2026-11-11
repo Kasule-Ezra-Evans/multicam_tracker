@@ -47,6 +47,7 @@ from .matching import Gallery, link_car
 from .plate_pipeline import process_car_crops
 from .video import CameraReader, FrameFeed, MotionGate, merge_feeds
 from .runlog import RunLogger, STAGES
+from .appearance import clothing_colors
 from .sampler import SystemSampler
 from .manifest import build_manifest, write_manifest, set_seeds
 from .registry import load_registry, get_model, models_of_type, refresh_status, weights_path
@@ -218,6 +219,7 @@ class ReidWorker:
             for job in person_jobs:
                 count = len(job["groups"])
                 job["embeddings"] = embeddings[position:position + count]
+                job["colors"] = [clothing_colors(g[0]) if g else ("", "") for g in job["groups"]]
                 position += count
                 job["person_reid_ms"] = elapsed * count / total
         car_jobs = [j for j in jobs if j["kind"] == "car"]
@@ -227,6 +229,7 @@ class ReidWorker:
             elapsed = (time.perf_counter() - start) * 1000.0
             for job, embedding in zip(car_jobs, embeddings):
                 job["embedding"] = embedding
+                job["colors"] = clothing_colors(job["crops"][0]["crop"], True) if job["crops"] else ("", "")
                 job["vehicle_reid_ms"] = elapsed / len(car_jobs)
                 timings = {}
                 job["plate"] = process_car_crops(job["crops"], pipeline.plate_detector, pipeline.ocr,
@@ -621,8 +624,10 @@ class Pipeline:
             track["low_evidence"] = track["frames_seen"] < self.config.get("min_track_frames", 5)
             if not track["ended"]:
                 self.person_gallery.set_active(result["global_id"], job["camera"], True)
-            self._log_identity(track, result, track["last_time"])
-            self._save_thumb(track, groups[index] if index < len(groups) else None)
+            group = groups[index] if index < len(groups) else None
+            colors = (job.get("colors") or [])[index] if index < len(job.get("colors") or []) else ("", "")
+            self._log_identity(track, result, track["last_time"], colors=colors)
+            self._save_thumb(track, group)
             self.logger.log_embedding(track["track_key"], track["camera"], "person",
                                       track["last_time"], result["global_id"], None, embedding)
 
@@ -645,7 +650,8 @@ class Pipeline:
         track["match_result"] = result
         track["low_evidence"] = track["frames_seen"] < self.config.get("min_track_frames", 5)
         track["plate_unreadable"] = not plate["confident"]
-        self._log_identity(track, result, job["now"], plate_text=plate["corrected_text"])
+        self._log_identity(track, result, job["now"], plate_text=plate["corrected_text"],
+                           colors=job.get("colors") or ("", ""))
         self._log_plate(track, plate)
         self._save_thumb(track, job.get("crops"))
         self.logger.log_embedding(track["track_key"], track["camera"], track["class_name"],
@@ -653,8 +659,9 @@ class Pipeline:
         if track["ended"]:
             self.car_gallery.set_active(result["global_id"], track["camera"], False)
 
-    def _log_identity(self, track, result, now, plate_text=""):
+    def _log_identity(self, track, result, now, plate_text="", colors=("", "")):
         """Write one identities.csv row."""
+        upper, lower = colors or ("", "")
         identity = (self.car_gallery if track["is_vehicle"] else self.person_gallery).identities.get(result["global_id"])
         cameras = ",".join(sorted(identity.cameras)) if identity else track["camera"]
         self.logger.log_identity({
@@ -669,6 +676,7 @@ class Pipeline:
             "plate_unreadable": track.get("plate_unreadable", False) if track["is_vehicle"] else "",
             "plate_text": plate_text,
             "seeded_target": bool(identity.seeded) if identity else False,
+            "upper_color": upper, "lower_color": lower,
         })
 
     def _log_plate(self, track, plate):
@@ -822,6 +830,8 @@ class Pipeline:
         manifest["execution"] = dict(self._execution_info(), decode=decode_info)
         manifest["hardware"] = hardware_summary()
         write_manifest(self.run_dir, manifest)
+        self._save_targets()
+        last_preview = {}
 
         total_estimate = max(1, sum(r.duration * r.effective_fps for r in readers))
         warmup = int(config.get("warmup_frames", 10))
@@ -892,6 +902,10 @@ class Pipeline:
                 start = time.perf_counter()
                 self._matching_step(camera_id, seen_ids, now)
                 timings["matching"] = matching_ms + (time.perf_counter() - start) * 1000
+                wall = time.perf_counter()
+                if wall - last_preview.get(camera_id, 0.0) >= 2.0:
+                    last_preview[camera_id] = wall
+                    self._write_preview(camera_id, frame, outputs)
 
                 if self.mode == "inspection":
                     start = time.perf_counter()
@@ -961,9 +975,60 @@ class Pipeline:
                  **self._execution_info()}
         extra["device"] = extra["detector_device"]
         summary = self.logger.write_summary(manifest, system_rows, extra)
+        try:
+            from .runindex import build_index
+            build_index(self.run_dir)
+        except Exception as error:  # the index can be rebuilt on first use
+            summary["index_error"] = str(error)
         if self.progress:
             self._report(self.processed, int(total_estimate), done=True)
         return summary
+
+    def _save_targets(self):
+        """Store what the user clicked, so results can show WHO was selected."""
+        if not self.targets:
+            return
+        folder = self.run_dir / "targets"
+        folder.mkdir(parents=True, exist_ok=True)
+        records = []
+        cameras = {c["id"]: c for c in self.cameras}
+        for target in self.targets:
+            record = {k: target.get(k) for k in ("id", "global_id", "kind", "camera_id", "time",
+                                                 "frame_index", "box", "plate", "class_name", "conf")}
+            record["embedding"] = target.get("embedding")
+            camera = cameras.get(target.get("camera_id"))
+            try:
+                from .video import frame_at
+                frame, _, _ = frame_at(camera["path"], float(target.get("time") or 0.0))
+            except Exception:
+                frame = None
+            if frame is not None and target.get("box"):
+                x1, y1, x2, y2 = [int(v) for v in target["box"]]
+                crop = frame[max(0, y1):max(y1 + 1, y2), max(0, x1):max(x1 + 1, x2)].copy()
+                marked = frame.copy()
+                cv2.rectangle(marked, (x1, y1), (x2, y2), (0, 200, 255), 4)
+                scale = 960.0 / marked.shape[1]
+                marked = cv2.resize(marked, (960, int(marked.shape[0] * scale)), interpolation=cv2.INTER_AREA)
+                cv2.imwrite(str(folder / f"{target['id']}_frame.jpg"), marked)
+                cv2.imwrite(str(folder / f"{target['id']}_crop.jpg"), crop)
+            records.append(record)
+        import json as _json
+        (folder / "targets.json").write_text(_json.dumps(records), encoding="utf-8")
+
+    def _write_preview(self, camera_id, frame, outputs):
+        """Small live picture of one camera with its current boxes (every ~2 s)."""
+        scale = 480.0 / frame.shape[1]
+        small = cv2.resize(frame, (480, int(frame.shape[0] * scale)), interpolation=cv2.INTER_AREA)
+        tracks = self.active[camera_id]
+        for det in outputs:
+            track = tracks.get(det["track_id"])
+            gid = track["global_id"] if track else None
+            x1, y1, x2, y2 = [int(v * scale) for v in det["box"]]
+            color = self._id_color(gid)
+            cv2.rectangle(small, (x1, y1), (x2, y2), color, 2)
+            cv2.putText(small, f"#{gid}" if gid is not None else "...", (x1, max(12, y1 - 4)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+        self.logger.save_image(self.run_dir / "live" / f"{camera_id}.jpg", small)
 
     def _report(self, processed, total, done=False, info=None):
         """Call the progress callback (older callbacks take no ``info``)."""

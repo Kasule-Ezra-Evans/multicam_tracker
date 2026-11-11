@@ -82,6 +82,37 @@ def open_capture(path, hw_decode="auto", threads=0):
     return cv2.VideoCapture(str(path)), False
 
 
+def recording_start(path):
+    """Wall-clock start of a recording from file metadata, as ISO 8601, or None.
+
+    Reads the container/stream ``creation_time`` tag (written by many NVRs
+    and phones). Files without it return None and results show time into the
+    clip instead; the user can type the start time per camera.
+    """
+    try:
+        import av
+        with av.open(str(path)) as container:
+            tags = dict(container.metadata)
+            if container.streams.video:
+                tags.update({k: v for k, v in container.streams.video[0].metadata.items() if k not in tags})
+    except Exception:
+        return None
+    value = tags.get("creation_time") or tags.get("date") or tags.get("com.apple.quicktime.creationdate")
+    if not value:
+        return None
+    from datetime import datetime
+    text = str(value).strip().replace("Z", "+00:00")
+    for parse in (datetime.fromisoformat,):
+        try:
+            stamp = parse(text)
+            if stamp.year < 2000:  # placeholder dates (1904/1970) are not real
+                return None
+            return stamp.isoformat()
+        except ValueError:
+            continue
+    return None
+
+
 def pyav_available():
     try:
         import av  # noqa: F401

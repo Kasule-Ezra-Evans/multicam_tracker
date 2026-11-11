@@ -36,6 +36,10 @@ def build_manifest(config, cameras, registry, model_entries, mode=None):
             "name": camera.get("name", camera["id"]),
             "path": str(camera.get("path", "")),
             "start_offset_seconds": camera.get("start_offset_seconds", 0.0),
+            # Wall-clock time of the first frame (ISO 8601) when known, so results
+            # can show clock times; None means "time into the clip".
+            "recording_start": camera.get("recording_start"),
+            "recording_start_source": camera.get("recording_start_source"),
             **info,
         })
     models = []

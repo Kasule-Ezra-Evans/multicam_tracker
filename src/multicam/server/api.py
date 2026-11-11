@@ -116,6 +116,17 @@ def create_app(workspace=None):
             raise HTTPException(404, "Unknown camera")
         return camera
 
+    @app.put("/api/cameras/{camera_id}/start")
+    def set_recording_start(camera_id: str, request: dict = Body(...)):
+        """Wall-clock time of the camera's first frame (ISO), or empty to reset."""
+        try:
+            camera = workspace.set_recording_start(camera_id, request.get("recording_start"))
+        except ValueError:
+            raise HTTPException(400, "Use a date and time like 2026-11-10T21:30:00")
+        if not camera:
+            raise HTTPException(404, "Unknown camera")
+        return camera
+
     @app.get("/api/cameras/{camera_id}/video")
     def camera_video(camera_id: str):
         camera = workspace.get_camera(camera_id)
@@ -440,6 +451,10 @@ def create_app(workspace=None):
         result = evaluate_module.evaluate(run_dir, gt_dir if (gt_dir / "objects.csv").exists() else None)
         (run_dir / "evaluation.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         return result
+
+    # ---------------- investigation & evidence ----------------
+    from .investigate import register as register_investigation
+    register_investigation(app, RUNS_DIR, jobs)
 
     # ---------------- static frontend ----------------
     if WEB_DIR.exists():
