@@ -66,6 +66,90 @@ def test_device_and_worker_budget():
     assert resolve_camera_workers(3, 7, 7) == 3
 
 
+def test_placement_balances_and_respects_missing_npu(monkeypatch):
+    import multicam.placement as placement
+    table = {"det": {"GPU": 7.0, "NPU": 6.6, "CPU": 40.0},
+             "reid": {"GPU": 17.0, "NPU": 20.0, "CPU": 50.0},
+             "plate": {"GPU": 85.0, "NPU": 21.0, "CPU": 200.0}}
+    monkeypatch.setattr(placement, "timings_for",
+                        lambda path, shape, devices, progress=None: {d: table[path][d] for d in devices})
+    models = {"detector": {"path": "det", "shape": [1], "calls_per_second": 35},
+              "person_reid": {"path": "reid", "shape": [8], "calls_per_second": 2},
+              "plate_detector": {"path": "plate", "shape": [1], "calls_per_second": 1}}
+    # Laptop with iGPU + NPU: the two accelerators share the work.
+    monkeypatch.setattr(placement, "accelerators", lambda: ["GPU", "NPU"])
+    result = placement.plan(models)
+    devices = result["devices"]
+    assert set(devices.values()) == {"GPU", "NPU"}       # both accelerators share the work
+    assert "CPU" not in devices.values()                  # CPU kept for tracking/decoding
+    assert max(result["busy"].values()) < 0.25            # no device overloaded
+    # Laptop without an NPU: nothing is ever placed on it.
+    monkeypatch.setattr(placement, "accelerators", lambda: ["GPU"])
+    devices = placement.plan(models)["devices"]
+    assert "NPU" not in devices.values() and devices["detector"] == "GPU"
+    # A device whose compile failed (None) is never chosen.
+    table["det"]["GPU"] = None
+    assert placement.plan(models)["devices"]["detector"] == "CPU"
+    # No accelerators at all: everything on the CPU.
+    monkeypatch.setattr(placement, "accelerators", lambda: [])
+    assert set(placement.plan(models)["devices"].values()) == {"CPU"}
+
+
+def test_keyframe_strategy_on_generated_video(tmp_path):
+    import cv2
+    import pytest
+    from multicam.video import CameraReader, pyav_available
+    if not pyav_available():
+        pytest.skip("PyAV not installed")
+    path = tmp_path / "v.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (160, 96))
+    for i in range(100):
+        frame = np.zeros((96, 160, 3), np.uint8)
+        frame[:, (i * 3) % 160] = 255
+        writer.write(frame)
+    writer.release()
+    reader = CameraReader("c", path, 0.5)
+    if reader.keyframe_interval is None:
+        pytest.skip("encoder wrote too few keyframes")
+    assert reader.strategy == "keyframes"
+    items = list(reader)
+    assert items and all(b["timestamp"] > a["timestamp"] for a, b in zip(items, items[1:]))
+    exact = CameraReader("c", path, 5, decode_strategy="frames")
+    assert exact.strategy == "frames" and len(list(exact)) >= 45
+
+
+def test_ground_truth_from_reference_run_scores_itself_perfectly(tmp_path, monkeypatch):
+    """A run scored against ground truth built from itself must be perfect."""
+    import sys
+    from pathlib import Path
+    import multicam.groundtruth as gt
+    from multicam.selftest import generate_videos, ColorStubDetector, StubPlateDetector, StubOCR, \
+        _marker_resolver
+    from multicam.pipeline import Pipeline
+    from multicam.trackers import ByteTrack
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import evaluate as evaluate_module
+
+    monkeypatch.setattr(gt, "GT_ROOT", tmp_path / "gt")
+    cameras = generate_videos(tmp_path / "videos")
+    config = {"mode": "benchmark", "threads": 1, "process_fps": 10, "warmup_frames": 2,
+              "classes": [0, 2], "track_buffer_seconds": 1.0, "min_track_frames": 3,
+              "match_threshold": 0.4, "vehicle_match_threshold": 0.3, "crop_selection": "sharpness_size",
+              "plate_conf_threshold": 0.5, "preprocessing": {"scope": "crop"}, "motion_gate": False,
+              "decode_strategy": "frames"}
+    components = {"detector": ColorStubDetector(), "tracker_factory": lambda: ByteTrack(track_buffer=10),
+                  "person_reid": StubReID(dim=32), "vehicle_reid": StubReID(dim=32),
+                  "plate_detector": StubPlateDetector(), "ocr": StubOCR(resolver=_marker_resolver)}
+    run_dir = tmp_path / "run"
+    Pipeline(config, cameras, run_dir=run_dir, components=components).run()
+    info = gt.build(run_dir, "self", {}, 0.0, 1000.0)
+    assert info["boxes"] > 0
+    result = evaluate_module.evaluate(run_dir, tmp_path / "gt" / "self")
+    assert result["alignment"]["evaluated_rows"] > 0
+    assert result["detection"]["recall"] == 1.0 and result["detection"]["precision"] == 1.0
+    assert result["cross_camera"]["people"]["false_link_rate"] in (0.0, None)
+
+
 def test_async_and_sync_reid_give_same_identities(tmp_path):
     """Background Re-ID must not change who is matched to whom on the self-test."""
     import csv

@@ -62,7 +62,9 @@ def detection_metrics(tracks, gt_objects):
     frames = defaultdict(list)
     for row in tracks:
         frames[(row["camera"], row["frame_index"])].append(row)
-    for key, preds in frames.items():
+    # Frames with ground truth but no prediction are misses too.
+    for key in set(frames) | set(gt_by_frame):
+        preds = frames.get(key, [])
         gts = gt_by_frame.get(key, [])
         used = set()
         for pred in preds:
@@ -286,6 +288,17 @@ def evaluate(run_dir, gt_dir=None, thresholds=None):
 
     gt_objects = read_csv(Path(gt_dir) / "objects.csv")
     gt_plates = read_csv(Path(gt_dir) / "plates.csv")
+    if (Path(gt_dir) / "frames.csv").exists():
+        # Ground truth from a reference run: line this run's frames up with
+        # the reference frames by timestamp (they sample different frames).
+        from multicam.groundtruth import align
+        tracks, result["alignment"] = align(tracks, gt_dir)
+        # Score only reference frames this run actually analysed (a 2 fps run
+        # is not penalised for frames it never looked at).
+        processed, _ = align(read_csv(run_dir / "frames.csv"), gt_dir)
+        covered = {(r["camera"], r["frame_index"]) for r in processed}
+        gt_objects = [g for g in gt_objects if (g["camera_id"], g["frame_index"]) in covered]
+        result["alignment"]["reference_frames_covered"] = len(covered)
     gt_map = track_gt_map(tracks, gt_objects)
     result["detection"] = detection_metrics(tracks, gt_objects)
     result["tracking_per_camera"] = tracking_metrics(tracks, gt_objects, "track_key")

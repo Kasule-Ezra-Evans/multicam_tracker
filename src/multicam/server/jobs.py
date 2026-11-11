@@ -262,7 +262,7 @@ class JobManager:
         threading.Thread(target=worker, daemon=True).start()
         return state
 
-    def start_model_compare(self, vary_key, options, base=None):
+    def start_model_compare(self, vary_key, options, base=None, ground_truth=None):
         """Wizard-driven comparison: same footage, one component varied."""
         import sys
         import time as _time
@@ -275,6 +275,8 @@ class JobManager:
             raise ValueError("Pick at least two options to compare.")
         name = f"compare_{vary_key}_{_time.strftime('%H%M%S')}"
         experiment = {"name": name, "base": base or {}, "vary": {vary_key: options}, "repeats": 1}
+        if ground_truth:
+            experiment["ground_truth"] = ground_truth
         state = {"name": name, "status": "queued" if self.busy() else "running",
                  "done": 0, "total": len(options), "error": None}
         with self.lock:

@@ -94,6 +94,12 @@ def run_comparison(experiment, cameras, progress=None, cancel_event=None):
             continue
         row = {"label": label, "repeat": repeat,
                "throughput_fps": summary["throughput_fps"],
+               "timeline_speed": summary.get("timeline_speed"),
+               "wall_clock_s": summary.get("wall_clock_seconds"),
+               "detector_device": summary.get("detector_device"),
+               "placement": json.dumps(summary.get("placement") or {}),
+               "sampling": ";".join(f"{c}:{v.get('strategy')}@{v.get('effective_fps')}"
+                                    for c, v in (summary.get("decode") or {}).items()),
                "latency_mean_ms": summary["latency_ms"]["mean"],
                "latency_p95_ms": summary["latency_ms"]["p95"],
                "cpu_time_s": summary["process_cpu_time_seconds"],
@@ -103,12 +109,34 @@ def run_comparison(experiment, cameras, progress=None, cancel_event=None):
                "weights_note": weight_status_note(config)}
         row.update({k: v for k, v in override.items() if k in
                     ("detector", "tracker", "reid", "vehicle_reid", "process_fps", "imgsz",
-                     "car_linking", "crop_selection", "ocr", "plate_detector")})
+                     "car_linking", "crop_selection", "ocr", "plate_detector", "device",
+                     "decode_strategy", "person_id_timing", "motion_gate")})
+        if experiment.get("ground_truth"):
+            row.update(_accuracy(run_dir, experiment["ground_truth"]))
         rows.append(row)
         if progress:
             progress(index + 1, total)
     _write_outputs(out_dir, rows, experiment)
     return {"name": name, "runs": len(rows), "total": total, "out_dir": str(out_dir)}
+
+
+def _accuracy(run_dir, ground_truth):
+    """Accuracy columns for one run against a ground-truth set (see groundtruth.py)."""
+    from multicam.groundtruth import GT_ROOT, safe_name
+    import evaluate as evaluate_module
+    gt_dir = GT_ROOT / safe_name(ground_truth)
+    try:
+        result = evaluate_module.evaluate(run_dir, gt_dir)
+    except Exception as error:
+        return {"accuracy_note": f"evaluation failed: {error}"}
+    (Path(run_dir) / "evaluation.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    people = result.get("cross_camera", {}).get("people", {})
+    detection = result.get("detection", {})
+    return {"idf1": result.get("cross_camera", {}).get("idf1_all"),
+            "detection_precision": detection.get("precision"),
+            "detection_recall": detection.get("recall"),
+            "person_correct_link_rate": people.get("correct_link_rate"),
+            "person_false_link_rate": people.get("false_link_rate")}
 
 
 def _write_outputs(out_dir, rows, experiment):
@@ -123,7 +151,9 @@ def _write_outputs(out_dir, rows, experiment):
 
     import numpy as np
     labels = sorted({r["label"] for r in rows})
-    metrics = ["throughput_fps", "latency_mean_ms", "cpu_time_s", "peak_ram_mb"]
+    metrics = ["throughput_fps", "timeline_speed", "latency_mean_ms", "cpu_time_s", "peak_ram_mb"]
+    if experiment.get("ground_truth"):
+        metrics += ["idf1", "detection_recall", "detection_precision", "person_false_link_rate"]
     lines = [f"# Comparison: {experiment.get('name', '')}", "",
              "| config | " + " | ".join(f"{m} (mean +/- std)" for m in metrics) + " | weights |",
              "|---|" + "---|" * (len(metrics) + 1)]
@@ -133,7 +163,7 @@ def _write_outputs(out_dir, rows, experiment):
         cells = []
         aggregated[label] = {}
         for metric in metrics:
-            values = [float(r[metric]) for r in subset if r[metric] not in (None, "")]
+            values = [float(r[metric]) for r in subset if r.get(metric) not in (None, "")]
             mean = float(np.mean(values)) if values else 0.0
             std = float(np.std(values)) if values else 0.0
             aggregated[label][metric] = mean

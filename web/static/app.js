@@ -331,15 +331,20 @@ async function refreshModelCards() {
       </div>`;
     container.appendChild(card);
     const select = card.querySelector("select");
+    // Only models that can run here; the rest are listed on the Models page.
+    const runnable = items.filter((m) => m.status === "ready" || m.name === config[key]);
+    const hidden = items.length - runnable.length;
     select.innerHTML = `<option value="auto">Automatic (best ready model)</option>` +
       (key === "reid" || key === "vehicle_reid" ? `<option value="none">Off</option>` : "") +
-      items.map((m) => `<option value="${m.name}">${m.name}</option>`).join("");
+      runnable.map((m) => `<option value="${m.name}">${m.name}</option>`).join("");
+    if (hidden > 0) card.querySelector("p[id^=note-]").dataset.hidden = `${hidden} more on the Models page (download, export or train).`;
     select.value = config[key] || "auto";
     const update = () => {
       const name = select.value;
       const model = items.find((m) => m.name === name);
       const chip = $("chip-" + key), dl = $("dl-" + key), note = $("note-" + key);
-      if (!model) { chip.innerHTML = '<span class="badge-ok">Ready</span>'; dl.classList.add("hidden"); note.textContent = "The app picks the best installed model."; return; }
+      const more = note.dataset.hidden ? " " + note.dataset.hidden : "";
+      if (!model) { chip.innerHTML = '<span class="badge-ok">Ready</span>'; dl.classList.add("hidden"); note.textContent = "The app picks the best installed model." + more; return; }
       const f = friendlyStatus(model);
       chip.innerHTML = `<span class="tip ${f.cls}" data-tip="${f.tip}">${f.label}</span>`;
       dl.classList.toggle("hidden", !(model.download_url && model.status !== "ready"));
@@ -403,14 +408,17 @@ function buildAdvanced() {
   api("/api/hardware").then((h) => {
     const cpu = h.cpu || {};
     const devices = Object.values(h.openvino_devices || {}).join(", ") || "none found";
-    hw.textContent = `This computer: ${cpu.performance_cores ?? "?"} performance + ${cpu.efficient_cores ?? 0} efficient CPU cores · accelerators: ${devices} · models will run on ${h.device === "CPU" ? "the CPU" : h.device}.`;
+    const acc = Object.keys(h.openvino_devices || {}).filter((d) => d !== "CPU");
+    hw.textContent = `This computer: ${cpu.performance_cores ?? "?"} performance + ${cpu.efficient_cores ?? 0} efficient CPU cores` +
+      (acc.length ? ` · also found: ${acc.map((d) => h.openvino_devices[d]).join(", ")}. Each model is placed automatically on whichever of these runs it fastest (tested once on this computer); video decoding uses the graphics chip.`
+                  : " · no built-in graphics chip or NPU usable, so everything runs on the processor.");
   }).catch(() => {});
 }
 const SPEED_CHOICES = [
-  ["device", "Run the models on", "Automatic uses this computer's built-in Intel graphics chip when available (much faster than the processor), otherwise the processor. No separate graphics card is needed.",
-    [["auto", "Automatic (built-in graphics if available)"], ["gpu", "Built-in graphics (Intel iGPU)"], ["cpu", "Processor only"], ["npu", "Intel NPU (AI Boost)"]]],
-  ["hw_decode", "Video decoding", "Let the graphics chip's video decoder unpack the video. This frees most of the processor for analysis.",
-    [["auto", "Hardware when available"], ["off", "Processor (software)"]]],
+  ["decode_strategy", "Frame sampling", "Automatic reads only the video's keyframes when they are frequent enough for the frames-per-second you chose (much faster, and keyframes are the sharpest frames). The real rate used is shown in the results.",
+    [["auto", "Automatic (keyframes when possible)"], ["keyframes", "Keyframes only"], ["frames", "Exact frames per second"]]],
+  ["person_id_timing", "When to decide who a person is", "Early: after a few frames, so IDs appear quickly. At end: when the person leaves the camera, using the best pictures from their whole visit (more evidence, IDs appear later).",
+    [["early", "Early (after a few frames)"], ["at_end", "When the person leaves the view"]]],
   ["motion_gate", "Skip empty, unchanging frames", "When nobody is being followed in a camera and its picture is not changing, skip the detector for that frame. Big savings on quiet CCTV footage.",
     [["true", "On"], ["false", "Off"]]],
 ];
@@ -420,8 +428,8 @@ function collectConfig() {
   ADVANCED.forEach(([key]) => { const el = $("adv-" + key); if (el) out[key] = Number(el.value); });
   const linking = $("adv-car_linking"); if (linking) out.car_linking = linking.value;
   const plates = $("adv-plate_stage_enabled"); if (plates) out.plate_stage_enabled = plates.value === "true";
-  const device = $("adv-device"); if (device) out.device = device.value;
-  const decode = $("adv-hw_decode"); if (decode) out.hw_decode = decode.value;
+  const sampling = $("adv-decode_strategy"); if (sampling) out.decode_strategy = sampling.value;
+  const idTiming = $("adv-person_id_timing"); if (idTiming) out.person_id_timing = idTiming.value;
   const gate = $("adv-motion_gate"); if (gate) out.motion_gate = gate.value === "true";
   return out;
 }
@@ -490,6 +498,7 @@ $("start-run").addEventListener("click", async () => {
 });
 function liveText(live) {
   if (!live) return "";
+  if (live.message && !live.frames_per_second) return " · " + live.message;
   const parts = [];
   if (live.timeline_speed) parts.push(`${live.timeline_speed.toFixed(2)}× real time`);
   if (live.frames_per_second) parts.push(`${live.frames_per_second.toFixed(1)} frames/s`);
@@ -887,13 +896,18 @@ async function refreshLibrary() {
     section.className = "card p-3";
     section.innerHTML = `<h3 class="text-sm font-semibold">${group}</h3><div class="mt-2 space-y-1"></div>`;
     const rows = section.querySelector("div");
-    entries.sort((a, b) => a.name.localeCompare(b.name)).forEach((m) => {
+    // Ready models first, then what can be downloaded, then what needs work elsewhere.
+    const rank = (m) => m.status === "ready" ? 0 : m.category === "download" ? 1 : m.category === "export_elsewhere" ? 2 : 3;
+    const nextStep = { download: "can be downloaded", export_elsewhere: "needs exporting on a PyTorch machine",
+      train: "needs training first", generated: "made on this computer" };
+    entries.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)).forEach((m) => {
       const f = friendlyStatus(m);
       const row = document.createElement("div");
       row.className = "flex flex-wrap items-center gap-2 border-t border-line py-1.5 text-sm";
-      row.innerHTML = `<span class="w-44 font-semibold">${m.name}</span>
+      const hint = m.status === "ready" ? (m.category === "generated" ? nextStep.generated : "") : (nextStep[m.category] || "");
+      row.innerHTML = `<span class="w-52 font-semibold">${m.name}</span>
         <span class="tip ${f.cls}" data-tip="${f.tip}">${f.label}</span>
-        <span class="flex-1 truncate text-xs text-taupe">${m.trained_on || ""}</span>
+        <span class="flex-1 truncate text-xs text-taupe" title="${escapeHtml(m.notes || "")}">${hint ? hint + " · " : ""}${m.trained_on || ""}</span>
         ${m.download_url && m.status !== "ready" ? `<button class="btn-ghost text-xs" data-dl="${m.name}">Download</button>` : ""}`;
       rows.appendChild(row);
     });
@@ -961,7 +975,7 @@ $("play-canvas").addEventListener("mousemove", async (event) => {
 $("play-canvas").addEventListener("mouseleave", () => drawHover(null));
 
 /* ---------------- presets ---------------- */
-const SPEED_DEFAULTS = { device: "auto", hw_decode: "auto", motion_gate: true };
+const SPEED_DEFAULTS = { device: "auto", hw_decode: "auto", motion_gate: true, decode_strategy: "auto", person_id_timing: "early" };
 const PRESETS = {
   fast: { process_fps: 5, imgsz: 480, conf: 0.3, detector: "yolo11n", min_track_frames: 3,
     classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0, ...SPEED_DEFAULTS },
@@ -983,14 +997,24 @@ document.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("cl
 }));
 
 /* ---------------- compare wizard ---------------- */
-const CMP_ROLE = { detector: "detector", reid: "reid", tracker: "tracker", ocr: "ocr" };
+const CMP_ROLE = { detector: "detector", reid: "reid", tracker: "tracker", ocr: "ocr",
+  vehicle_reid: "vehicle_reid", plate_detector: "plate_detector" };
+const CMP_FIXED = {
+  process_fps: [2, 4, 5, 10, 15],
+  imgsz: [320, 416, 480, 640],
+  device: ["auto", "cpu", "gpu", "npu"],
+  decode_strategy: ["keyframes", "frames"],
+  person_id_timing: ["early", "at_end"],
+  motion_gate: ["true", "false"],
+};
+const CMP_NUMERIC = new Set(["process_fps", "imgsz"]);
 async function refreshComparePanel() {
   if (!options.detector) { options = await api("/api/options"); }
   const vary = $("cmp-vary").value;
   const box = $("cmp-options");
   box.innerHTML = "";
   let values = [];
-  if (vary === "process_fps") values = [5, 10, 15, 25];
+  if (CMP_FIXED[vary]) values = CMP_FIXED[vary];
   else values = (options[CMP_ROLE[vary]] || []).filter((m) => m.status === "ready").map((m) => m.name);
   if (!values.length) values = (options[CMP_ROLE[vary]] || []).map((m) => m.name);
   values.forEach((v, i) => {
@@ -1000,17 +1024,71 @@ async function refreshComparePanel() {
     box.appendChild(label);
   });
   refreshRunVsRunSelects();
+  refreshGroundTruthSelect();
 }
 $("cmp-vary").addEventListener("change", refreshComparePanel);
+
+/* ---------------- ground truth: check & correct IDs ---------------- */
+async function refreshGroundTruthSelect() {
+  try {
+    const sets = await api("/api/ground-truth");
+    const select = $("cmp-gt"), current = select.value;
+    select.innerHTML = `<option value="">No ground truth (speed only)</option>` +
+      sets.map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)} · ${s.people_and_cars ?? "?"} people & cars, ${s.start ?? 0}-${s.end ?? "?"} s</option>`).join("");
+    select.value = current;
+  } catch (e) { /* optional */ }
+}
+$("gt-load").addEventListener("click", async () => {
+  const run = $("replay-run").value;
+  if (!run) { toast("Open a finished analysis above first", "error"); return; }
+  const start = Number($("gt-start").value || 0), end = Number($("gt-end").value || 120);
+  $("gt-status").textContent = "Loading…";
+  const rows = await api(`/api/runs/${encodeURIComponent(run)}/gt-candidates?start=${start}&end=${end}`);
+  const groups = {};
+  rows.forEach((r) => { (groups[r.predicted_global_id || "?"] = groups[r.predicted_global_id || "?"] || []).push(r); });
+  const list = $("gt-list");
+  list.innerHTML = "";
+  Object.entries(groups).forEach(([gid, tracks]) => {
+    const box = document.createElement("div");
+    box.className = "rounded-lg border border-line p-2";
+    box.innerHTML = `<p class="text-xs font-semibold">Given ID ${escapeHtml(gid)} · ${tracks.length} track(s)</p>
+      <div class="mt-2 flex flex-wrap gap-2">${tracks.map((t) => `
+        <label class="flex flex-col items-center gap-1 text-xs" style="width:7.5rem">
+          <img src="${t.thumb}" alt="" loading="lazy" style="height:84px;max-width:7rem;object-fit:contain" onerror="this.style.visibility='hidden'">
+          <span class="text-taupe">${escapeHtml(t.camera)} · ${t.first.toFixed(1)}–${t.last.toFixed(1)} s</span>
+          <input class="input" style="padding:2px 6px" data-gt-key="${escapeHtml(t.track_key)}" value="id${escapeHtml(gid)}">
+        </label>`).join("")}</div>`;
+    list.appendChild(box);
+  });
+  $("gt-status").textContent = rows.length
+    ? `${rows.length} tracks in ${Object.keys(groups).length} given IDs. Correct the labels, name the set, then save.`
+    : "No tracks in this window.";
+});
+$("gt-save").addEventListener("click", async () => {
+  const run = $("replay-run").value;
+  const inputs = [...$("gt-list").querySelectorAll("[data-gt-key]")];
+  if (!run || !inputs.length) { toast("List the tracks first", "error"); return; }
+  const labels = {};
+  inputs.forEach((i) => { labels[i.dataset.gtKey] = i.value.trim(); });
+  try {
+    const result = await jsonPost("/api/ground-truth", {
+      name: $("gt-name").value.trim(), run_id: run,
+      start: Number($("gt-start").value || 0), end: Number($("gt-end").value || 120), labels });
+    toast(`Saved ground truth "${result.name}": ${result.people_and_cars} people & cars, ${result.boxes} boxes`);
+    $("gt-status").textContent = `Saved as ${result.name}. Choose it in Compare to score accuracy.`;
+    refreshGroundTruthSelect();
+  } catch (e) { toast(e.message, "error"); }
+});
 $("cmp-run").addEventListener("click", async () => {
   const vary = $("cmp-vary").value;
   const chosen = [...$("cmp-options").querySelectorAll("input:checked")].map((i) =>
-    vary === "process_fps" ? Number(i.value) : i.value);
+    CMP_NUMERIC.has(vary) ? Number(i.value) : vary === "motion_gate" ? i.value === "true" : i.value);
   if (chosen.length < 2) { toast("Tick at least two options to compare", "error"); return; }
   $("cmp-run").disabled = true;
   $("cmp-status").textContent = "Starting…";
   try {
-    const job = await jsonPost("/api/compare-models", { vary_key: vary, options: chosen, base: collectConfig() });
+    const job = await jsonPost("/api/compare-models", { vary_key: vary, options: chosen, base: collectConfig(),
+      ground_truth: $("cmp-gt").value || null });
     pollComparison(job.name, vary);
   } catch (e) { toast(e.message, "error"); $("cmp-run").disabled = false; }
 });
@@ -1046,18 +1124,35 @@ function renderComparison(state, vary) {
     const failed = arr.some((r) => String(r.weights_note || "").startsWith("RUN FAILED"));
     return { value, failed,
       fps: metric(arr, "throughput_fps"), latency: metric(arr, "latency_mean_ms"),
-      ram: metric(arr, "peak_ram_mb"), ids: metric(arr, "global_ids") };
+      ram: metric(arr, "peak_ram_mb"), ids: metric(arr, "global_ids"),
+      speed: metric(arr, "timeline_speed"), idf1: metric(arr, "idf1"),
+      recall: metric(arr, "detection_recall"), falseLinks: metric(arr, "person_false_link_rate") };
   });
+  const hasAccuracy = table.some((t) => t.idf1 != null);
+  // Best trade-offs: no other option is both at least as fast and at least as accurate.
+  const best = new Set();
+  if (hasAccuracy) {
+    const valid = table.filter((t) => !t.failed && t.idf1 != null && t.fps != null);
+    valid.forEach((t) => {
+      const beaten = valid.some((o) => o !== t && o.fps >= t.fps && o.idf1 >= t.idf1 && (o.fps > t.fps || o.idf1 > t.idf1));
+      if (!beaten) best.add(t.value);
+    });
+  }
   let html = `<div class="card overflow-auto p-0"><table class="w-full text-sm">
     <thead class="bg-white text-left text-xs uppercase tracking-wide text-taupe"><tr>
-      <th class="p-2">${vary}</th><th class="p-2">Speed (frames/s)</th><th class="p-2">Time per frame (ms)</th>
-      <th class="p-2">Peak memory (MB)</th><th class="p-2">People & cars found</th><th class="p-2">Status</th></tr></thead><tbody>`;
+      <th class="p-2">${vary}</th><th class="p-2">Speed (frames/s)</th><th class="p-2">× real time</th><th class="p-2">Time per frame (ms)</th>
+      <th class="p-2">Peak memory (MB)</th><th class="p-2">People & cars found</th>
+      ${hasAccuracy ? '<th class="p-2 tip" data-tip="Identity accuracy across all cameras against your ground truth (0-1, higher is better).">IDF1 ⓘ</th><th class="p-2">Detection recall</th><th class="p-2">Wrong person links</th>' : ""}
+      <th class="p-2">Status</th></tr></thead><tbody>`;
   table.forEach((t) => {
-    html += `<tr class="border-t border-line"><td class="p-2 font-semibold">${t.value}</td>
-      <td class="p-2">${fmt(t.fps)}</td><td class="p-2">${fmt(t.latency)}</td><td class="p-2">${fmt(t.ram, 0)}</td>
-      <td class="p-2">${t.ids ?? "–"}</td><td class="p-2">${t.failed ? '<span class="badge-warn">could not run</span>' : '<span class="badge-ok">ok</span>'}</td></tr>`;
+    html += `<tr class="border-t border-line"><td class="p-2 font-semibold">${t.value}${best.has(t.value) ? ' <span class="badge-ok">best trade-off</span>' : ""}</td>
+      <td class="p-2">${fmt(t.fps)}</td><td class="p-2">${fmt(t.speed)}</td><td class="p-2">${fmt(t.latency)}</td><td class="p-2">${fmt(t.ram, 0)}</td>
+      <td class="p-2">${t.ids ?? "–"}</td>
+      ${hasAccuracy ? `<td class="p-2">${fmt(t.idf1, 3)}</td><td class="p-2">${fmt(t.recall, 3)}</td><td class="p-2">${fmt(t.falseLinks, 3)}</td>` : ""}
+      <td class="p-2">${t.failed ? '<span class="badge-warn">could not run</span>' : '<span class="badge-ok">ok</span>'}</td></tr>`;
   });
   html += "</tbody></table></div>";
+  if (!hasAccuracy) html += `<p class="mt-2 text-xs text-taupe">Tip: create a ground-truth set in Results (“Check & correct IDs”) and choose it above to add accuracy columns, so you can pick the fastest settings that are still accurate.</p>`;
   const ok = table.filter((t) => !t.failed && t.fps);
   if (ok.length >= 2) {
     const fastest = ok.reduce((a, b) => (a.fps > b.fps ? a : b));

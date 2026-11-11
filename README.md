@@ -33,7 +33,8 @@ pip install -r requirements.txt
 ```
 
 Optional extras (not needed to run): `requirements-paddle.txt` (native
-PaddleOCR), `requirements-openvino.txt` (vehicle-reid-0001), and
+PaddleOCR), `requirements-openvino.txt` (NNCF, to make INT8 models with
+`tools/quantize_models.py`), and
 `requirements-training.txt` (PyTorch/Ultralytics, only for the training and
 export scripts).
 
@@ -171,14 +172,99 @@ analysis was using the CPU: old pipeline **246.9 s** (4.3 frames/s); new
 pipeline on CPU only **76.0 s**; new pipeline with iGPU **30.0 s** (35 frames/s,
 1.01x real time for all seven cameras together).
 
-Settings (`config/default.yaml`, also in the web UI under advanced settings):
-`device` (auto | cpu | gpu | npu), `gpu_precision` (f16 | f32), `hw_decode`
-(auto | off), `motion_gate`, `motion_threshold`, `motion_keepalive_seconds`,
-`camera_workers` (detector calls in flight), `reid_async` (false = slower but
-fully deterministic), `opencv_threads`, `decoder_threads`, `prefetch_frames`.
-OpenVINO is required for `gpu`/`npu`; without it everything falls back to the
-CPU path automatically. Only one analysis or comparison runs at a time; later
-ones wait in a `queued` state.
+#### Automatic device placement (CPU, iGPU and, only if present, NPU)
+
+Nothing has to be chosen. At the start of a run the app looks at what the
+computer has. The CPU is always there. Most laptops have an Intel iGPU. Only
+some (Intel Core Ultra and newer) have an NPU, so the NPU is used **only if
+OpenVINO reports one and a test compile of the actual model succeeds on it**.
+Each selected model is timed once on every usable device (cached per
+computer in `models/.ov_cache/placement.json`). Models are then assigned so
+that the busiest device is as little loaded as possible. The CPU keeps the
+branching work it is best at: tracking, matching, crop scoring, motion checks,
+colour conversion and logging. Video decoding uses the iGPU's media engine.
+`summary.json` records the placement and the measured times. Measured on an
+Intel Core Ultra 5 125U (ms per call):
+
+| Model | CPU | iGPU | NPU |
+|---|---|---|---|
+| YOLO11n 480x288 | 37 | 7.2 | 6.6 |
+| YOLO11s 480x288 | 195 | 50 | 15 |
+| person Re-ID, 8 crops | 49 | 17 | 20 |
+| plate detector 640 | 209 | 85 | 21 |
+
+`device: cpu` (and `gpu`/`npu`) still exist **for experiments only**, so Compare
+can measure how much the accelerators help on a given machine.
+
+#### Keyframe-only decoding
+
+`decode_strategy: auto` scans each video's packet headers (no decoding). If
+keyframes come at least 0.75x as often as the requested frames per second,
+only keyframes are decoded, with PyAV on the iGPU. Keyframes decode
+independently, so the frames in between are never touched. 30 s of 1080p60
+took 0.9 s instead of 13.5 s. Keyframes are also the sharpest frames. The
+real sampling rate used per camera (for example 4 fps when 5 were requested
+and keyframes come every 0.25 s) is recorded in `summary.json` and used for
+the tracker's timing. Many NVR recordings only store a keyframe every 1-2 s.
+For those, the app automatically decodes every frame (iGPU) as before.
+`keyframes` and `frames` force one strategy.
+
+#### Reproducible results
+
+Re-ID and plate reading run on a background worker. Each result is applied at
+a fixed analysis step (`reid_apply_lag_frames`, default 30), waiting if it is
+not ready. The same video and settings therefore give the same identities on
+every run, whatever the device speed. That is essential when runs are compared.
+`person_id_timing` is `early` (decide after `min_track_frames`) or `at_end`
+(decide when the person leaves, from their best crops over the whole track).
+
+Other settings: `motion_gate`, `motion_threshold`, `motion_keepalive_seconds`,
+`camera_workers` (detector calls in flight), `gpu_precision` (f16 | f32),
+`hw_decode`, `opencv_threads`, `decoder_threads`, `prefetch_frames`. Without
+OpenVINO everything runs on the CPU, and without PyAV every frame is decoded
+with OpenCV. Only one analysis or comparison runs at a time; later ones wait in
+a `queued` state.
+
+#### Finding the fastest settings that are still accurate
+
+1. Run a careful reference analysis on a short stretch of footage.
+2. In Results, use **Check & correct IDs**. Choose a window (e.g. 2 minutes).
+   Every track starts with the ID the app gave it; only fix the mistakes (same
+   label = same real person, `-` = not a person or car). Saving writes
+   `ground_truth/<name>/`.
+3. In Compare, choose that set under *Score accuracy against*. Every option
+   gets IDF1, detection recall and the wrong-link rate next to its speed, and
+   the best speed/accuracy trade-offs are marked. Runs at other frame rates are
+   lined up with the reference frames by timestamp.
+
+Compare can vary: detector, person Re-ID, car Re-ID, plate finder, plate
+reader, tracker, frames per second, detector picture size, compute device,
+frame sampling, ID timing and the motion gate.
+
+**Matching thresholds are model-specific.** With `osnet_x0_25`, two unrelated
+crops scored a cosine distance of about 0.29, which is below the default
+`match_threshold` of 0.4. That explains heavy merging of different people.
+Intel's person Re-ID models separated the same pair at 0.69-0.78. Tune the
+threshold per model with a ground-truth set (`evaluate.py` includes a threshold
+sweep).
+
+#### Model catalogue
+
+The analysis menus list only models that can run. The Models page groups the
+rest: *can be downloaded*, *needs exporting on a PyTorch machine*, *needs
+training first*. Ladders available on an ordinary laptop without PyTorch:
+
+- Detectors: `yolo11n`, `yolo11s`, `yolo11m` (download), `yolo11l/x`
+  (download, heavy), plus `yolo11n_int8` and `yolo11s_int8`.
+- Person Re-ID: `osnet_x0_25` and Intel's `person_reid_retail_0288` (smallest)
+  to `_0277` (largest); OpenVINO IR, Apache-2.0.
+- INT8 versions are made on your machine with `python tools/quantize_models.py`
+  (needs `pip install -r requirements-openvino.txt`). It calibrates on frames
+  from your own videos, checks the INT8 output against the original
+  (`models/int8_report.json`), and registers the result.
+- No vehicle Re-ID trained on vehicles is available without PyTorch:
+  `vehicle_reid_0001` is published as source weights that need conversion
+  elsewhere. Plate text stays the primary car evidence.
 
 The `Fast preview` preset samples 5 frames/second at 480px. `People only · fast
 CPU` detects only people and skips vehicle Re-ID, plate detection and OCR.

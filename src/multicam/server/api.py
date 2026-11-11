@@ -381,7 +381,8 @@ def create_app(workspace=None):
         try:
             return jobs.start_model_compare(request.get("vary_key", ""),
                                             request.get("options", []),
-                                            request.get("base") or None)
+                                            request.get("base") or None,
+                                            request.get("ground_truth") or None)
         except ValueError as error:
             raise HTTPException(400, str(error))
 
@@ -393,16 +394,49 @@ def create_app(workspace=None):
     def get_comparison(name: str):
         return jobs.get_comparison(name)
 
+    # ---------------- ground truth (verify a reference run) ----------------
+    @app.get("/api/ground-truth")
+    def list_ground_truth():
+        from ..groundtruth import list_sets
+        return list_sets()
+
+    @app.get("/api/runs/{run_id}/gt-candidates")
+    def gt_candidates(run_id: str, start: float = 0.0, end: float = 120.0):
+        from ..groundtruth import candidates
+        run_dir = RUNS_DIR / run_id
+        if not (run_dir / "tracks.csv").exists():
+            raise HTTPException(404, "Unknown or unfinished run")
+        rows = candidates(run_dir, start, end)
+        for row in rows:
+            row["thumb"] = f"/api/runs/{run_id}/thumb/{row['track_key']}"
+        return rows
+
+    @app.post("/api/ground-truth")
+    def create_ground_truth(request: dict = Body(...)):
+        from ..groundtruth import build
+        run_dir = RUNS_DIR / str(request.get("run_id", ""))
+        if not (run_dir / "tracks.csv").exists():
+            raise HTTPException(404, "Unknown or unfinished run")
+        try:
+            return build(run_dir, request.get("name"), request.get("labels") or {},
+                         float(request.get("start", 0.0)), float(request.get("end", 120.0)))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
     @app.post("/api/evaluate")
     def evaluate_run(request: dict = Body(...)):
         import sys
         sys.path.insert(0, str(PROJECT_ROOT))
         import evaluate as evaluate_module
+        from ..groundtruth import GT_ROOT, safe_name
         run_id = request.get("run_id")
         run_dir = RUNS_DIR / run_id
         if not run_dir.exists():
             raise HTTPException(404, "Unknown run")
-        gt_dir = PROJECT_ROOT / "ground_truth"
+        if request.get("ground_truth"):
+            gt_dir = GT_ROOT / safe_name(request["ground_truth"])
+        else:
+            gt_dir = PROJECT_ROOT / "ground_truth"
         result = evaluate_module.evaluate(run_dir, gt_dir if (gt_dir / "objects.csv").exists() else None)
         (run_dir / "evaluation.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         return result
