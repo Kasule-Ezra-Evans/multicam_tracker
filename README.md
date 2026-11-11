@@ -291,9 +291,52 @@ frame where their results were applied). These run in parallel, so do not add
 them up. The serial path is `queue_wait + track + crop_score + matching +
 logging`. `decode` includes the skipped-frame grabs.
 
+## Investigation (post-incident analysis)
+
+Results open on the **Investigation** tab, written for security staff:
+
+- **Live view while the analysis runs:** progress per camera, speed vs real
+  time, a picture from every camera with its boxes (refreshed every ~2 s),
+  people as they are identified, and the latest sightings of whoever you
+  selected.
+- **Who you selected:** the full frame where you clicked (box drawn) and the
+  crop, next to the best match found in every camera with its confidence. A
+  clear warning appears if the selection was never matched.
+- **Everyone found:** filter by camera, time window, number of cameras,
+  approximate top / trousers colour (car colour for vehicles), plate text
+  (partial and look-alike tolerant), uncertain matches only, or your
+  selections only.
+- **Case view for one person or car:** presence timeline per camera (hatched =
+  uncertain), route with time in each camera, every sighting with how it was
+  matched, **Confirm / Not this person** (if chosen before the analysis:
+  *Let me confirm or reject matches*), **More like this** (search every
+  sighting by appearance, then *Add to #ID*), **Seen together with**, a
+  **follow player** that plays only the moments they are visible and shows
+  side-by-side cameras when they are in two at once, **Export video** (MP4
+  with boxes and captions, iGPU encoder) and a printable **case report**
+  (images, timeline, route, every sighting with review status, settings,
+  SHA-256 fingerprints of exported clips and, on request, of the source
+  videos).
+- **Clock time:** taken from the video's metadata when present. Otherwise
+  type the recording start per camera in step 1. Without it, times are shown
+  as time into the clip.
+
+Reviews (`reviews.json`) override the automatic identities everywhere: lists,
+timelines, the follow player, exports and reports.
+
+How it stays light: when a run finishes, a small SQLite index
+(`index.sqlite`) and binary appearance vectors (`embeddings.f32`) are written.
+Every screen asks only for what it shows: one page of people, one person's
+boxes, or one time window. On a 4-hour, 7-camera run (13,787 tracks) the people
+list loads in ~0.2 s, a case in ~35 ms and an appearance search in ~10 ms.
+Older runs get their index built once, on first open (about a minute for a
+4-hour run). Clip export processes only the moments the person is visible.
+The large frame-by-frame replay and performance charts moved to the
+**Research & performance** tab and load only when opened.
+
 ## Replay viewer
 
-In the web app (Replay tab) or `python view.py`. Reads logs only, runs no
+In the web app (Research & performance tab) or `python view.py`. Reads logs only, runs no
 models. Shared timeline with play/pause/speed/seek; boxes coloured by global ID
 (same colour across cameras = same identity); labels show only the global ID
 plus plate text; trails tick box + length; "only IDs" filter; identity table;

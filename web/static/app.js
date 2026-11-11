@@ -186,6 +186,10 @@ async function refreshCameras() {
       <label class="tip mt-2 block text-xs text-taupe" data-tip="Shift this camera's clock to line it up with the others if the recordings do not start at the same moment. Usually leave at 0.">
         Start offset (s)
         <input type="number" step="0.1" value="${camera.start_offset_seconds}" data-offset="${camera.id}" class="input mt-1 text-xs">
+      </label>
+      <label class="tip mt-2 block text-xs text-taupe" data-tip="Real date and time of this video's first frame, so results show clock times. Filled in automatically when the file says it; otherwise type it, or leave empty to show time into the clip.">
+        Recording started at ${camera.recording_start_source === "metadata" ? "(from the file)" : camera.recording_start ? "(typed)" : "(unknown: clip time is used)"}
+        <input type="datetime-local" step="1" value="${(camera.recording_start || "").slice(0, 19)}" data-start="${camera.id}" class="input mt-1 text-xs">
       </label>`;
     list.appendChild(card);
   });
@@ -196,6 +200,13 @@ async function refreshCameras() {
   list.querySelectorAll("[data-offset]").forEach((i) => i.addEventListener("change", async () => {
     await jsonPost(`/api/cameras/${i.dataset.offset}/offset`, { offset: Number(i.value) }, "PUT");
     toast("Offset saved");
+  }));
+  list.querySelectorAll("[data-start]").forEach((i) => i.addEventListener("change", async () => {
+    try {
+      await jsonPost(`/api/cameras/${i.dataset.start}/start`, { recording_start: i.value || null }, "PUT");
+      toast(i.value ? "Recording start time saved" : "Start time cleared");
+      refreshCameras();
+    } catch (e) { toast(e.message, "error"); }
   }));
 }
 $("upload-btn").addEventListener("click", async () => {
@@ -256,8 +267,17 @@ document.querySelectorAll("#mode-toggle .kind-btn").forEach((b) => b.addEventLis
   });
   $("click-status").textContent = "Now click a " + targetKind + " in the paused picture.";
 }));
-$("sel-play").addEventListener("click", () => selectPlayer && selectPlayer.play());
-$("sel-pause").addEventListener("click", () => selectPlayer && selectPlayer.pause());
+function syncSelectButton() {
+  const playing = !!(selectPlayer && selectPlayer.playing);
+  $("sel-play").textContent = playing ? "❚❚ Pause" : "▶ Play";
+  $("sel-play").className = playing ? "btn-ghost" : "btn-primary";
+}
+$("sel-play").addEventListener("click", () => {
+  if (!selectPlayer) return;
+  if (selectPlayer.playing) selectPlayer.pause(); else selectPlayer.play();
+  setTimeout(syncSelectButton, 30);
+});
+setInterval(syncSelectButton, 500);  // also follows the video stopping at its end
 $("sel-seek").addEventListener("input", () => selectPlayer && selectPlayer.pause() || selectPlayer.setTime((Number($("sel-seek").value) / 1000) * selectPlayer.duration));
 $("play-canvas").addEventListener("click", async (event) => {
   if (!selectPlayer) return;
@@ -419,6 +439,8 @@ const SPEED_CHOICES = [
     [["auto", "Automatic (keyframes when possible)"], ["keyframes", "Keyframes only"], ["frames", "Exact frames per second"]]],
   ["person_id_timing", "When to decide who a person is", "Early: after a few frames, so IDs appear quickly. At end: when the person leaves the camera, using the best pictures from their whole visit (more evidence, IDs appear later).",
     [["early", "Early (after a few frames)"], ["at_end", "When the person leaves the view"]]],
+  ["review_matches", "Let me confirm or reject matches", "On: the results show Confirm / Not this person buttons next to every sighting, so a person checks the machine's matches and the case only keeps what was confirmed. Off: a fully automatic report.",
+    [["true", "Yes, show Confirm / Not this person"], ["false", "No, fully automatic"]]],
   ["motion_gate", "Skip empty, unchanging frames", "When nobody is being followed in a camera and its picture is not changing, skip the detector for that frame. Big savings on quiet CCTV footage.",
     [["true", "On"], ["false", "Off"]]],
 ];
@@ -430,6 +452,7 @@ function collectConfig() {
   const plates = $("adv-plate_stage_enabled"); if (plates) out.plate_stage_enabled = plates.value === "true";
   const sampling = $("adv-decode_strategy"); if (sampling) out.decode_strategy = sampling.value;
   const idTiming = $("adv-person_id_timing"); if (idTiming) out.person_id_timing = idTiming.value;
+  const review = $("adv-review_matches"); if (review) out.review_matches = review.value === "true";
   const gate = $("adv-motion_gate"); if (gate) out.motion_gate = gate.value === "true";
   return out;
 }
@@ -463,6 +486,7 @@ async function refreshRuns() {
         <p class="text-xs text-taupe">${run.status === "done" ? `${s.global_ids ?? "–"} people & cars · ${s.frames_processed ?? "–"} frames${speed}` : run.status === "running" ? `working… ${Math.round((run.progress || 0) * 100)}%${liveText(run.live)}` : run.status === "queued" ? "waiting for the current analysis to finish" : run.status}</p>
       </div>
       ${run.status === "done" ? `<button class="btn-ghost text-xs" data-rename="${escapeHtml(run.id)}">Rename</button>` : ""}
+      ${run.status === "running" ? `<button class="btn-ghost text-xs" data-watch="${run.id}">Watch live</button>` : ""}
       ${active ? `<button class="btn-danger text-xs" data-stop="${run.id}">${run.status === "queued" ? "Cancel" : "Stop"}</button>` : ""}
       ${run.status === "done" ? `<button class="btn-ghost text-xs" data-view="${run.id}">View results</button>` : ""}`;
     list.appendChild(row);
@@ -478,6 +502,7 @@ async function refreshRuns() {
       refreshRuns();
     } catch (e) { toast(e.message, "error"); }
   }));
+  list.querySelectorAll("[data-watch]").forEach((b) => b.addEventListener("click", () => pollRun(b.dataset.watch)));
   list.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", async () => { showStep("results"); $("replay-run").value = b.dataset.view; await loadReplay(); }));
   clearTimeout(runPoll);
   if (running) runPoll = setTimeout(refreshRuns, 1500);
@@ -528,6 +553,7 @@ function pollRun(id) {
       ? `${job.name ? job.name + " · " : ""}Reading videos, finding people & cars, matching across cameras… ${pct}%${eta}${liveText(job.live)}`
       : job.status === "queued" ? `${job.name ? job.name + " · " : ""}Waiting for the analysis that is already running to finish…`
       : job.status === "done" ? "Finished — opening your results." : "Stopped or failed: " + (job.error || "");
+    if (window.Investigation) Investigation.live(id, job.status);
     if (job.status === "running" || job.status === "queued") { runPoll = setTimeout(tick, 1200); return; }
     $("start-run").disabled = false;
     if (job.status === "done") {
@@ -554,7 +580,16 @@ function maxDuration() { return Math.max(...replay.cameras.map((c) => (c.duratio
 async function loadReplay() {
   const id = $("replay-run").value;
   if (!id) return;
+  stepDone.results = true;
+  api("/api/runs/" + encodeURIComponent(id)).then((job) => { $("replay-analysis-name").textContent = job.name || id; }).catch(() => {});
+  if (window.Investigation) Investigation.open(id);
+  if (!$("tab-research") || $("tab-research").classList.contains("hidden")) { replay = null; return; }
+  await loadResearch(id);
+}
+async function loadResearch(id) {
+  $("research-status").textContent = "Loading every box of this analysis…";
   replay = await api("/api/runs/" + id + "/replay");
+  $("research-status").textContent = "";
   if (!replay.summary) { toast("That run has no results yet", "error"); return; }
   $("replay-analysis-name").textContent = replay.analysis_name || id;
   stepDone.results = true;
@@ -681,8 +716,9 @@ function drawOverlays() {
   });
 }
 $("rp-play").addEventListener("click", () => {
-  if (replayPlaying) return;
+  if (replayPlaying) { stopReplay(); return; }
   replayPlaying = true;
+  $("rp-play").textContent = "❚❚ Pause";
   const pfps = Math.max(...replayPlayers.map((p) => p.player.fps), 10);
   const speed = Number($("rp-speed").value);
   const step = () => {
@@ -694,9 +730,18 @@ $("rp-play").addEventListener("click", () => {
   };
   step();
 });
-function stopReplay() { replayPlaying = false; clearTimeout(replayTimer); drawOverlays(); }
-$("rp-pause").addEventListener("click", stopReplay);
+function stopReplay() { replayPlaying = false; clearTimeout(replayTimer); $("rp-play").textContent = "▶ Play"; drawOverlays(); }
 $("rp-speed").addEventListener("change", () => { if (replayPlaying) { stopReplay(); $("rp-play").click(); } });
+// Space bar = play/pause for whichever player is on screen (not while typing).
+document.addEventListener("keydown", (event) => {
+  if (event.code !== "Space" || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  const visible = (id) => { const el = $(id); return el && el.offsetParent !== null; };
+  let button = null;
+  if (visible("follow-play")) button = $("follow-play");
+  else if (visible("rp-play")) button = $("rp-play");
+  else if (visible("sel-play")) button = $("sel-play");
+  if (button) { event.preventDefault(); button.click(); }
+});
 $("rp-seek").addEventListener("input", () => { setReplayTime((Number($("rp-seek").value) / 1000) * maxDuration()); drawOverlays(); });
 ["trails-toggle", "trail-length", "id-filter"].forEach((id) => $(id).addEventListener("change", drawOverlays));
 
@@ -865,7 +910,8 @@ function drawChartsSingleMarker(canvas, points, duration, marker) {
 }
 
 /* downloads for research attachments */
-$("dl-report").addEventListener("click", () => {
+$("dl-report").addEventListener("click", async () => {
+  if (!replay && $("replay-run").value) await loadResearch($("replay-run").value);
   if (!replay) return;
   const lines = [["section", "key", "value"]];
   Object.entries(replay.summary).forEach(([k, v]) => {
@@ -877,9 +923,10 @@ $("dl-report").addEventListener("click", () => {
   download(`report_${replay.run_id}.csv`, URL.createObjectURL(new Blob([csv], { type: "text/csv" })));
 });
 $("dl-summary").addEventListener("click", async () => {
-  if (!replay) return;
-  const summary = await api(`/api/runs/${replay.run_id}/summary`);
-  download(`summary_${replay.run_id}.json`, URL.createObjectURL(new Blob([JSON.stringify(summary, null, 2)], { type: "application/json" })));
+  const runId = $("replay-run").value;
+  if (!runId) return;
+  const summary = await api(`/api/runs/${runId}/summary`);
+  download(`summary_${runId}.json`, URL.createObjectURL(new Blob([JSON.stringify(summary, null, 2)], { type: "application/json" })));
 });
 
 /* ---------------- model library ---------------- */

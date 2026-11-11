@@ -150,6 +150,59 @@ def test_ground_truth_from_reference_run_scores_itself_perfectly(tmp_path, monke
     assert result["cross_camera"]["people"]["false_link_rate"] in (0.0, None)
 
 
+def test_investigation_index_case_review_and_clip(tmp_path):
+    """Index a finished run, then: people, case, similar, review, clip export, clock times."""
+    from multicam.selftest import generate_videos, ColorStubDetector, StubPlateDetector, StubOCR, \
+        _marker_resolver
+    from multicam.pipeline import Pipeline
+    from multicam.trackers import ByteTrack
+    from multicam.runindex import get_index
+    from multicam.export import export_person_clip, clock_text
+    from multicam.appearance import clothing_colors
+
+    cameras = generate_videos(tmp_path / "videos")
+    cameras[0]["recording_start"] = "2026-11-10T09:00:00"
+    config = {"mode": "benchmark", "threads": 1, "process_fps": 10, "warmup_frames": 2,
+              "classes": [0, 2], "track_buffer_seconds": 1.0, "min_track_frames": 3,
+              "match_threshold": 0.4, "vehicle_match_threshold": 0.3, "crop_selection": "sharpness_size",
+              "plate_conf_threshold": 0.5, "preprocessing": {"scope": "crop"}, "motion_gate": False,
+              "decode_strategy": "frames"}
+    components = {"detector": ColorStubDetector(), "tracker_factory": lambda: ByteTrack(track_buffer=10),
+                  "person_reid": StubReID(dim=32), "vehicle_reid": StubReID(dim=32),
+                  "plate_detector": StubPlateDetector(), "ocr": StubOCR(resolver=_marker_resolver)}
+    run_dir = tmp_path / "run"
+    Pipeline(config, cameras, run_dir=run_dir, components=components).run()
+    assert (run_dir / "index.sqlite").exists() and (run_dir / "embeddings.f32").exists()
+
+    index = get_index(run_dir)
+    listing = index.people(min_cameras=2)
+    assert listing["total"] >= 1
+    person = listing["people"][0]
+    case = index.case(person["global_id"])
+    assert case["segments"] and case["route"] and len(case["dwell_seconds"]) >= 2
+    key = case["tracks"][0]["track_key"]
+    is_person, vector = index.vector_for(key)
+    assert index.similar(vector, is_person, limit=3)[0]["track_key"] == key  # itself first
+
+    index.set_review(key, "rejected", person["global_id"])
+    after = index.case(person["global_id"])
+    assert any(t["track_key"] == key and t["review"] == "rejected" for t in after["tracks"])
+    assert key not in index.membership()[0].get(person["global_id"], [])
+    index.set_review(key, "clear", person["global_id"])
+    assert key in index.membership()[0][person["global_id"]]
+
+    clip = export_person_clip(index, person["global_id"], tmp_path / "clip.mp4", fps=4, padding=0.5,
+                              width=320, height=180)
+    assert clip["frames"] > 0 and (tmp_path / "clip.mp4").stat().st_size > 0 and len(clip["sha256"]) == 64
+
+    assert clock_text({"offset": 0, "recording_start": "2026-11-10T09:00:00"}, 75) == "09:01:15"
+    assert clock_text({"offset": 0}, 75).startswith("clip 1:15")
+    red_top = np.zeros((200, 80, 3), np.uint8)
+    red_top[30:100] = (0, 0, 200)
+    red_top[110:180] = (120, 60, 10)
+    assert clothing_colors(red_top) == ("red", "blue")
+
+
 def test_async_and_sync_reid_give_same_identities(tmp_path):
     """Background Re-ID must not change who is matched to whom on the self-test."""
     import csv
