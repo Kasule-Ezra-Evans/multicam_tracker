@@ -1,13 +1,15 @@
 """Object detectors (people and cars) behind one small interface.
 
 The real detector runs a YOLOv8/YOLO11 ONNX model through ONNX Runtime.
-A stub detector is provided for the self-test only and never appears in the
+The model runs on the integrated GPU (OpenVINO) or the CPU. A stub detector is provided for the self-test only and never appears in the
 selection menu.
 """
 
+import cv2
 import numpy as np
 
-from .onnx_backend import make_session, input_size, letterbox, to_blob, nms
+from .inference import ModelRunner
+from .onnx_backend import letterbox, to_blob, rect_shape
 
 COCO_CLASSES = [
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
@@ -28,63 +30,92 @@ VEHICLE_CLASSES = {2, 3, 5, 7}  # car, motorcycle, bus, truck
 
 
 class YoloOnnxDetector:
-    """YOLOv8/YOLO11 detector running on ONNX Runtime (CPU)."""
+    """YOLOv8/YOLO11 detector on the best local device (iGPU via OpenVINO or CPU).
 
-    def __init__(self, weights, classes=(0, 2), imgsz=640, conf=0.25, iou=0.5, threads=0):
-        self.session = make_session(weights, threads)
-        self.input_name = self.session.get_inputs()[0].name
-        self.classes = set(int(c) for c in classes)
+    ``prepare`` (resize, pad, colour/scale to a blob) and ``infer`` (model +
+    box decoding) are separate so preparation can run in each camera's reader
+    thread, in parallel, while the model runs elsewhere.
+    """
+
+    def __init__(self, weights, classes=(0, 2), imgsz=640, conf=0.25, iou=0.5, threads=0,
+                 device="cpu", precision="f16", concurrency=1, rect=True):
+        self.runner = ModelRunner(weights, device=device, threads=threads,
+                                  precision=precision, concurrency=concurrency)
+        self.classes = sorted(set(int(c) for c in classes))
         self.imgsz = int(imgsz)
         self.conf = float(conf)
         self.iou = float(iou)
-        self.model_hw = input_size(self.session, default=self.imgsz)
+        self.rect = bool(rect)
+        self.model_hw = self.runner.input_hw(default=self.imgsz)
         self.name = "yolo_onnx"
+
+    @property
+    def device(self):
+        return self.runner.description
+
+    def target_shape(self, height, width):
+        """Model input (h, w) for a frame of this size."""
+        if not self.runner.spatial_dynamic:
+            return self.model_hw
+        if self.rect:
+            return rect_shape(height, width, self.imgsz)
+        return (self.imgsz, self.imgsz)
+
+    def prepare(self, frame):
+        """Frame -> blob plus the geometry needed to map boxes back."""
+        height, width = frame.shape[:2]
+        padded, scale, (pad_w, pad_h) = letterbox(frame, self.target_shape(height, width))
+        return {"blob": to_blob(padded), "scale": scale, "pad": (pad_w, pad_h),
+                "size": (width, height), "image": padded}
+
+    def infer(self, prepared):
+        """Run the model on a prepared frame and return detections."""
+        output = self.runner.run(prepared["blob"])
+        pad_w, pad_h = prepared["pad"]
+        width, height = prepared["size"]
+        return self._parse(output, prepared["scale"], pad_w, pad_h, width, height)
 
     def detect(self, frame):
         """Return detections as a list of {box, conf, cls, class_name}."""
-        height, width = frame.shape[:2]
-        # Honour imgsz for dynamic models; fixed models keep their own size.
-        shape = self.session.get_inputs()[0].shape
-        target = (self.imgsz, self.imgsz) if isinstance(shape[2], str) else self.model_hw
-        padded, scale, (pad_w, pad_h) = letterbox(frame, target)
-        blob = to_blob(padded)
-        output = self.session.run(None, {self.input_name: blob})[0]
-        return self._parse(output, scale, pad_w, pad_h, width, height)
+        return self.infer(self.prepare(frame))
 
     def _parse(self, output, scale, pad_w, pad_h, width, height):
-        """Turn raw YOLO output [1, 4+C, N] into filtered, NMS-ed boxes."""
-        predictions = np.squeeze(output, axis=0).T  # [N, 4+C]
-        if predictions.ndim != 2 or predictions.shape[1] < 5:
+        """Turn raw YOLO output [1, 4+C, N] into filtered, per-class NMS-ed boxes."""
+        predictions = output[0]  # [4+C, N]
+        if predictions.ndim != 2 or predictions.shape[0] < 5:
             return []
-        boxes_xywh = predictions[:, :4]
-        scores_all = predictions[:, 4:]
+        wanted = [c for c in self.classes if c < predictions.shape[0] - 4]
+        if not wanted:
+            return []
+        class_scores = predictions[4:][wanted]          # [K, N]
+        best = class_scores.argmax(axis=0)
+        confidences = class_scores[best, np.arange(class_scores.shape[1])]
+        mask = confidences >= self.conf
+        if not np.any(mask):
+            return []
+        cx, cy, w, h = predictions[:4, mask]
+        confidences = confidences[mask]
+        class_ids = np.asarray(wanted)[best[mask]]
+        x1 = np.clip((cx - w / 2 - pad_w) / scale, 0, width - 1)
+        y1 = np.clip((cy - h / 2 - pad_h) / scale, 0, height - 1)
+        x2 = np.clip((cx + w / 2 - pad_w) / scale, 0, width - 1)
+        y2 = np.clip((cy + h / 2 - pad_h) / scale, 0, height - 1)
+        rects = np.stack([x1, y1, x2 - x1, y2 - y1], axis=1)
+        keep = cv2.dnn.NMSBoxesBatched(rects.tolist(), confidences.tolist(), class_ids.tolist(),
+                                       self.conf, self.iou)
         results = []
-        for cls in sorted(self.classes):
-            if cls >= scores_all.shape[1]:
-                continue
-            scores = scores_all[:, cls]
-            mask = scores >= self.conf
-            if not np.any(mask):
-                continue
-            selected = boxes_xywh[mask]
-            confidences = scores[mask]
-            cx, cy, w, h = selected[:, 0], selected[:, 1], selected[:, 2], selected[:, 3]
-            x1 = (cx - w / 2 - pad_w) / scale
-            y1 = (cy - h / 2 - pad_h) / scale
-            x2 = (cx + w / 2 - pad_w) / scale
-            y2 = (cy + h / 2 - pad_h) / scale
-            boxes = np.stack([x1, y1, x2, y2], axis=1)
-            boxes[:, [0, 2]] = np.clip(boxes[:, [0, 2]], 0, width - 1)
-            boxes[:, [1, 3]] = np.clip(boxes[:, [1, 3]], 0, height - 1)
-            keep = nms(boxes.tolist(), confidences.tolist(), self.conf, self.iou)
-            for index in keep:
-                results.append({
-                    "box": boxes[index].tolist(),
-                    "conf": float(confidences[index]),
-                    "cls": int(cls),
-                    "class_name": COCO_CLASSES[cls] if cls < len(COCO_CLASSES) else str(cls),
-                })
+        for index in np.array(keep).flatten().tolist():
+            cls = int(class_ids[index])
+            results.append({
+                "box": [float(x1[index]), float(y1[index]), float(x2[index]), float(y2[index])],
+                "conf": float(confidences[index]),
+                "cls": cls,
+                "class_name": COCO_CLASSES[cls] if cls < len(COCO_CLASSES) else str(cls),
+            })
         return results
+
+
+YoloDetector = YoloOnnxDetector
 
 
 class StubDetector:
@@ -111,5 +142,8 @@ def build_detector(entry, config):
     return YoloOnnxDetector(
         path, classes=config.get("classes", [0, 2]), imgsz=config.get("imgsz", 640),
         conf=config.get("conf", 0.25), iou=config.get("iou", 0.5),
-        threads=config.get("threads", 0),
+        threads=config.get("threads", 0), device=config.get("device", "cpu"),
+        precision=config.get("gpu_precision", "f16"),
+        concurrency=config.get("detector_concurrency", 1),
+        rect=config.get("rect_inference", True),
     )

@@ -49,6 +49,8 @@ def load_config(user_path=None, overrides=None):
     # None overrides mean "not set" and are ignored.
     clean = {k: v for k, v in (overrides or {}).items() if v is not None}
     config = deep_merge(config, clean)
-    # Inference backends in this application are deliberately CPU-only.
-    config["device"] = "cpu"
+    # Local hardware only: CPU, or the Intel integrated GPU/NPU through
+    # OpenVINO. Never CUDA or a discrete GPU; unknown values become "auto".
+    from .accel import normalize_device
+    config["device"] = normalize_device(config.get("device", "auto"))
     return config

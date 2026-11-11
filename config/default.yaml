@@ -3,9 +3,29 @@
 # or from a YAML file passed with --config.
 
 mode: benchmark            # benchmark | inspection
-device: cpu                # video analysis always runs on CPU
-threads: 0                 # 0 = automatic CPU thread budget
-camera_workers: 0          # 0 = safe auto limit; 1 = sequential detector inference
+# Where the neural networks run. Local hardware only (never CUDA/discrete GPU):
+#   auto = Intel integrated GPU via OpenVINO when present, else CPU
+#   cpu  = ONNX Runtime on the CPU;  gpu = Intel iGPU;  npu = Intel NPU
+device: auto
+gpu_precision: f16         # f16 (fast) | f32 on the integrated GPU
+hw_decode: auto            # auto = iGPU hardware video decoder when available; off = software
+threads: 0                 # 0 = automatic CPU thread budget (hybrid-CPU aware)
+camera_workers: 0          # detector calls in flight; 0 = auto (4 on iGPU, CPU budget otherwise)
+decoder_threads: 0         # FFmpeg threads per camera; 0 = auto
+opencv_threads: 2          # OpenCV pool size during analysis (default would be every core)
+prefetch_frames: 3         # frames each camera reader may decode ahead
+
+# Motion gate: on CCTV most frames of most cameras show an empty scene. When a
+# camera has nobody tracked and its picture is not changing, the detector is
+# skipped for that frame (a keep-alive detection still runs every few seconds).
+motion_gate: true
+motion_threshold: 0.002    # fraction of thumbnail pixels that must change
+motion_keepalive_seconds: 2.0
+
+reid_async: true           # Re-ID/plates on a background worker (false = deterministic, slower)
+reid_batch_tracks: 48      # tracks embedded together in one model call
+async_logging: true        # CSV/thumbnail writing on a background thread
+rect_inference: true       # 16:9 frames -> 480x288 detector input instead of 480x480
 process_fps: 10            # processed frames per second (timestamp-based skipping)
 imgsz: 640                 # detector input size
 warmup_frames: 10          # excluded from timing statistics
@@ -14,7 +34,7 @@ iou: 0.5                   # detector NMS IoU threshold
 classes: [0, 2]            # COCO classes: 0 person, 2 car (bus 5, truck 7, motorcycle 3)
 
 detector: yolo11n
-tracker: bytetrack         # bytetrack | ocsort
+tracker: bytetrack         # bytetrack | ocsort | auto
 track_buffer_seconds: 2.0  # converted to frames using process_fps
 
 reid: auto                 # auto = osnet_ain_x0_5 if ready else osnet_x0_5; "none" disables
@@ -36,8 +56,8 @@ gallery_ttl_seconds: 1800
 
 car_linking: plate_then_appearance  # plate | appearance | plate_then_appearance
 plate_stage_enabled: true  # false skips plate detector and OCR entirely
-plate_detector: plate_yolov8n
-ocr: paddleocr             # paddleocr | seg_cnn | crnn
+plate_detector: plate_yolov8n   # or auto
+ocr: paddleocr             # paddleocr | seg_cnn | crnn | auto
 paddleocr_mode: rec_only   # rec_only | det_rec (paddleocr only)
 plate_votes: 1
 plate_conf_threshold: 0.5

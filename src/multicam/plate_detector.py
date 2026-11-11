@@ -11,9 +11,10 @@ from .registry import weights_path
 class PlateDetector:
     """Detect plate boxes inside a car crop."""
 
-    def __init__(self, weights, conf=0.25, iou=0.45, threads=0):
+    def __init__(self, weights, conf=0.25, iou=0.45, threads=0, device="cpu", precision="f16"):
         self.detector = YoloOnnxDetector(weights, classes=[0], imgsz=640,
-                                         conf=conf, iou=iou, threads=threads)
+                                         conf=conf, iou=iou, threads=threads,
+                                         device=device, precision=precision)
         self.name = "plate_yolo"
 
     def detect_plates(self, car_crop):
@@ -50,4 +51,6 @@ def build_plate_detector(entry, config):
             f"or train one with train_plate_detector.py"
         )
     return PlateDetector(path, conf=config.get("conf", 0.25),
-                         threads=config.get("threads", 0))
+                         threads=config.get("reid_threads", config.get("threads", 0)),
+                         device=config.get("device", "cpu"),
+                         precision=config.get("gpu_precision", "f16"))

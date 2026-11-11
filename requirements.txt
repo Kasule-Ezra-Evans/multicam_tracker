@@ -1,4 +1,4 @@
-# Tested versions (Python 3.11, Windows; CPU-only, ONNX Runtime backend).
+# Tested versions (Python 3.11, Windows; CPU + Intel iGPU via OpenVINO, ONNX Runtime fallback).
 # Install: pip install -r requirements.txt
 numpy==2.4.6
 scipy==1.17.1
@@ -17,4 +17,5 @@ uvicorn==0.54.0
 python-multipart==0.0.33
 pydantic==2.14.3
 rapidocr-onnxruntime==1.4.4
+openvino==2026.4.1          # Intel iGPU/NPU inference; app falls back to CPU without it
 pytest==9.2.0

@@ -12,30 +12,31 @@ import onnxruntime as ort
 
 
 def physical_cpu_cores():
-    """Return a conservative physical-core count for CPU thread budgeting."""
-    try:
-        import psutil
-        return max(1, int(psutil.cpu_count(logical=False) or 4))
-    except Exception:
-        return max(1, (os.cpu_count() or 4) // 2)
+    """Return the physical-core count (all core classes) for thread budgeting."""
+    from .accel import physical_cpu_cores as _cores
+    return _cores()
 
 
 def make_session(path, threads=0):
     """Create a CPU ONNX Runtime session with a sensible thread count.
 
-    Several sessions (detector, Re-ID, plate, OCR) can be alive at once. If each
-    grabs every core they oversubscribe the CPU and everything slows down, so
-    by default each session gets a share of the physical cores.
+    ``path`` may be a file path or serialized model bytes. Several sessions
+    (detector, Re-ID, plate, OCR) can be alive at once; if each grabs every core
+    they oversubscribe the CPU, so by default each gets a small share.
     """
+    from .accel import compute_core_budget
     options = ort.SessionOptions()
     if threads and threads > 0:
         options.intra_op_num_threads = int(threads)
     else:
-        cores = physical_cpu_cores()
-        options.intra_op_num_threads = max(2, cores // 4)
+        options.intra_op_num_threads = max(1, min(4, compute_core_budget() // 3))
     options.inter_op_num_threads = 1
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    return ort.InferenceSession(str(path), sess_options=options,
+    # Worker threads should not spin-wait between calls; on a laptop CPU spinning
+    # steals cycles from decode/tracking threads.
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    source = path if isinstance(path, (bytes, bytearray)) else str(path)
+    return ort.InferenceSession(source, sess_options=options,
                                 providers=["CPUExecutionProvider"])
 
 
@@ -48,6 +49,18 @@ def input_size(session, default=640):
     height = shape[2] if len(shape) > 2 and isinstance(shape[2], int) else default
     width = shape[3] if len(shape) > 3 and isinstance(shape[3], int) else default
     return int(height), int(width)
+
+
+def rect_shape(height, width, imgsz, stride=32):
+    """Smallest stride-aligned (h, w) holding the frame scaled to ``imgsz``.
+
+    A 1920x1080 frame at imgsz=480 gives (288, 480) instead of a 480x480 square:
+    40% fewer pixels for the detector to process, same objects visible.
+    """
+    scale = imgsz / float(max(height, width))
+    new_h = int(np.ceil(height * scale / stride) * stride)
+    new_w = int(np.ceil(width * scale / stride) * stride)
+    return max(stride, new_h), max(stride, new_w)
 
 
 def letterbox(image, new_shape=(640, 640), color=(114, 114, 114)):
@@ -71,10 +84,8 @@ def letterbox(image, new_shape=(640, 640), color=(114, 114, 114)):
 
 
 def to_blob(image_bgr):
-    """BGR uint8 image -> float32 NCHW RGB blob scaled to [0, 1]."""
-    rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-    blob = rgb.astype(np.float32) / 255.0
-    return np.transpose(blob, (2, 0, 1))[None, ...]
+    """BGR uint8 image -> float32 NCHW RGB blob scaled to [0, 1] (one pass)."""
+    return cv2.dnn.blobFromImage(image_bgr, scalefactor=1.0 / 255.0, swapRB=True)
 
 
 def nms(boxes, scores, conf_threshold, iou_threshold):

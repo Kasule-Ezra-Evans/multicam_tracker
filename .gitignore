@@ -16,3 +16,6 @@ models/ocr/
 # Local environments
 .venv/
 venv/
+
+# OpenVINO compiled-kernel cache (machine specific, rebuilt automatically)
+models/.ov_cache/

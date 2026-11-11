@@ -7,55 +7,58 @@ Backends:
   stub      - self-test only.
 
 Embeddings are L2-normalised. The OSNet ONNX export expects ImageNet
-normalisation and a fixed batch size, so crops are batched and padded.
+normalisation; crops of many tracks are embedded together in one call.
 """
 
 import cv2
 import numpy as np
 
 from .matching import l2_normalize
-from .onnx_backend import make_session
+from .inference import ModelRunner
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 
 class OsnetOnnxReID:
-    """OSNet-family Re-ID embedder on ONNX Runtime (fixed batch size)."""
+    """OSNet-family Re-ID embedder (iGPU via OpenVINO, or CPU ONNX Runtime).
 
-    def __init__(self, weights, input_hw=(256, 128), threads=0):
-        self.session = make_session(weights, threads)
-        self.input_name = self.session.get_inputs()[0].name
-        shape = self.session.get_inputs()[0].shape
-        self.batch = shape[0] if isinstance(shape[0], int) and shape[0] > 0 else 16
-        self.height = shape[2] if isinstance(shape[2], int) else input_hw[0]
-        self.width = shape[3] if isinstance(shape[3], int) else input_hw[1]
-        self.dim = self.session.get_outputs()[0].shape[-1]
+    The public OSNet exports declare a fixed batch of 16. The runner re-declares
+    the batch as flexible, so a track with 3 crops costs 3 crops instead of 16,
+    and crops of many tracks are embedded together in one call.
+    """
+
+    def __init__(self, weights, input_hw=(256, 128), threads=0, device="cpu", precision="f16"):
+        self.runner = ModelRunner(weights, device=device, threads=threads,
+                                  flexible_batch=True, precision=precision)
+        declared = self.runner.declared or [None, 3, None, None]
+        self.height = declared[2] if len(declared) > 2 and declared[2] else input_hw[0]
+        self.width = declared[3] if len(declared) > 3 and declared[3] else input_hw[1]
+        self.batch = self.runner.preferred_batch
+        self.dim = None
         self.name = "osnet_onnx"
 
-    def _preprocess(self, crop):
-        """Resize, BGR->RGB, scale and ImageNet-normalise one crop to CHW."""
-        resized = cv2.resize(crop, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
-        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        rgb = (rgb - IMAGENET_MEAN) / IMAGENET_STD
-        return np.transpose(rgb, (2, 0, 1))
+    @property
+    def device(self):
+        return self.runner.description
+
+    def _preprocess(self, crops):
+        """Crops -> one NCHW float32 tensor (resize, BGR->RGB, ImageNet norm)."""
+        blob = cv2.dnn.blobFromImages(crops, scalefactor=1.0 / 255.0,
+                                      size=(self.width, self.height), swapRB=True)
+        blob -= IMAGENET_MEAN.reshape(1, 3, 1, 1)
+        blob /= IMAGENET_STD.reshape(1, 3, 1, 1)
+        return blob
 
     def embed(self, crops):
         """Return an [N, dim] array of L2-normalised embeddings for N crops."""
+        crops = [c for c in crops if c is not None and c.size > 0]
         if not crops:
-            return np.zeros((0, self.dim), dtype=np.float32)
-        tensors = [self._preprocess(c) for c in crops]
-        outputs = []
-        for start in range(0, len(tensors), self.batch):
-            chunk = tensors[start:start + self.batch]
-            real = len(chunk)
-            while len(chunk) < self.batch:  # pad to the fixed batch size
-                chunk.append(chunk[-1])
-            batch = np.stack(chunk).astype(np.float32)
-            out = self.session.run(None, {self.input_name: batch})[0]
-            outputs.append(out[:real])
-        embeddings = np.concatenate(outputs, axis=0)
-        return np.stack([l2_normalize(row) for row in embeddings])
+            return np.zeros((0, self.dim or 512), dtype=np.float32)
+        out = self.runner.run_batched(self._preprocess(crops)).astype(np.float32)
+        self.dim = out.shape[1]
+        norms = np.linalg.norm(out, axis=1, keepdims=True)
+        return out / np.maximum(norms, 1e-12)
 
     def embed_track(self, crops):
         """Average a track's crop embeddings into one L2-normalised vector."""
@@ -63,6 +66,32 @@ class OsnetOnnxReID:
         if len(embeddings) == 0:
             return None
         return l2_normalize(embeddings.mean(axis=0))
+
+
+def embed_tracks(embedder, crop_groups):
+    """Embed several tracks' crops in ONE model call; one vector per group.
+
+    crop_groups: list of lists of BGR crops. Returns a list of L2-normalised
+    mean embeddings (None for a group without usable crops).
+    """
+    if embedder is None:
+        return [None] * len(crop_groups)
+    flat, owners = [], []
+    for index, crops in enumerate(crop_groups):
+        for crop in crops:
+            if crop is not None and crop.size > 0:
+                flat.append(crop)
+                owners.append(index)
+    results = [None] * len(crop_groups)
+    if not flat:
+        return results
+    embeddings = embedder.embed(flat)
+    owners = np.asarray(owners)
+    for index in range(len(crop_groups)):
+        rows = embeddings[owners == index]
+        if len(rows):
+            results[index] = l2_normalize(rows.mean(axis=0))
+    return results
 
 
 class HistogramReID:
@@ -145,4 +174,7 @@ def build_reid(entry, config, domain="person"):
         )
     key = "reid_input_size" if domain == "person" else "vehicle_reid_input_size"
     size = config.get(key) or (256, 128)
-    return OsnetOnnxReID(path, input_hw=tuple(size), threads=config.get("threads", 0))
+    return OsnetOnnxReID(path, input_hw=tuple(size),
+                         threads=config.get("reid_threads", config.get("threads", 0)),
+                         device=config.get("device", "cpu"),
+                         precision=config.get("gpu_precision", "f16"))
