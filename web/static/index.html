@@ -119,6 +119,7 @@
       <div class="mt-4 flex flex-wrap items-center gap-2">
         <span class="text-xs uppercase tracking-wide text-taupe">Quick presets:</span>
         <button class="btn-ghost text-xs tip" data-preset="fast" data-tip="Analyses fewer, smaller frames. Quick first look; may miss small or fast objects.">Fast preview</button>
+        <button class="btn-ghost text-xs tip" data-preset="people_only_fast" data-tip="CPU fast preview for people only. Skips car detection, plate detection, and OCR.">People only · fast CPU</button>
         <button class="btn-ghost text-xs tip" data-preset="balanced" data-tip="A good middle ground for most footage.">Balanced</button>
         <button class="btn-ghost text-xs tip" data-preset="accurate" data-tip="Analyses more frames at higher resolution with the bigger models. Slowest but most thorough.">Most accurate</button>
       </div>
@@ -138,8 +139,8 @@
     <!-- STEP 4 : RUN -->
     <section id="panel-run" class="panel hidden">
       <h2 class="text-xl">4 · Run the analysis</h2>
-      <p class="mt-1 text-sm text-taupe">The app watches every camera, finds people and cars, follows them,
-        reads plates, and matches the same person or car across cameras.</p>
+      <p class="mt-1 text-sm text-taupe">The app analyses your selected object types on CPU and matches them
+        across cameras. The People only preset skips cars and plate reading.</p>
       <div class="card mt-5">
         <div class="flex flex-wrap items-center gap-4">
           <button id="start-run" class="btn-primary text-base">Run analysis</button>
@@ -265,6 +266,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

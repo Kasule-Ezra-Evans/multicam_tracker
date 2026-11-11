@@ -8,13 +8,15 @@ cars the user selected keep a consistent global ID across cameras.
 """
 
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from .config import load_yaml, PROJECT_ROOT
-from .detectors import build_detector, StubDetector, COCO_CLASSES, VEHICLE_CLASSES
+from .detectors import build_detector, StubDetector, YoloOnnxDetector, COCO_CLASSES, VEHICLE_CLASSES
 from .trackers import build_tracker
 from .reid import build_reid
 from .plate_detector import build_plate_detector
@@ -27,11 +29,25 @@ from .video import CameraReader, merge_cameras, probe_video
 from .runlog import RunLogger, STAGES
 from .sampler import SystemSampler
 from .manifest import build_manifest, write_manifest, set_seeds
+from .onnx_backend import physical_cpu_cores
 from .registry import (load_registry, get_model, models_of_type, weights_path,
                        refresh_status)
 
 PERSON_ID_START = 1
 CAR_ID_START = 1_000_000
+
+
+def resolve_camera_workers(requested, camera_count, physical_cores):
+    """Choose a bounded number of concurrent detector calls for CPU analysis."""
+    if camera_count <= 1:
+        return 1
+    try:
+        requested = int(requested or 0)
+    except (TypeError, ValueError):
+        requested = 0
+    if requested <= 0:
+        requested = max(1, physical_cores // 2)
+    return max(1, min(camera_count, physical_cores, requested))
 
 
 def resolve_reid_name(registry, name, domain):
@@ -57,7 +73,8 @@ class Pipeline:
 
     def __init__(self, config, cameras, targets=None, run_dir=None, registry=None,
                  components=None, progress=None, cancel_event=None):
-        self.config = config
+        self.config = dict(config)
+        self.config["device"] = "cpu"
         self.cameras = cameras
         self.targets = targets or []
         self.run_dir = Path(run_dir) if run_dir else PROJECT_ROOT / "runs" / time.strftime("%Y%m%d_%H%M%S")
@@ -66,6 +83,19 @@ class Pipeline:
         self.progress = progress
         self.cancel_event = cancel_event
         self.mode = config.get("mode", "benchmark")
+        self.cpu_cores = physical_cpu_cores()
+        self.camera_workers = resolve_camera_workers(
+            self.config.get("camera_workers", 0), len(cameras), self.cpu_cores)
+        configured_threads = int(self.config.get("threads", 0) or 0)
+        if configured_threads > 0:
+            self.detector_threads = configured_threads
+            self.ocr_threads = configured_threads
+        elif self.camera_workers > 1:
+            self.detector_threads = max(1, self.cpu_cores // (2 * self.camera_workers))
+            self.ocr_threads = max(1, self.cpu_cores // 8)
+        else:
+            self.detector_threads = max(2, self.cpu_cores // 4)
+            self.ocr_threads = max(1, self.cpu_cores // 8)
         self.show_trails = False
         self.step = 0
         self.processed = 0
@@ -86,7 +116,14 @@ class Pipeline:
             self.detector = self.components["detector"]
         else:
             entry = get_model(registry, config.get("detector", "yolo11n"), model_type="detector")
-            self.detector = build_detector(entry, config)
+            detector_config = dict(config)
+            detector_config["threads"] = self.detector_threads
+            self.detector = build_detector(entry, detector_config)
+
+        # Only the built-in ONNX detector is known to support concurrent Run
+        # calls. Keep test stubs and custom components on the original path.
+        if not isinstance(self.detector, YoloOnnxDetector):
+            self.camera_workers = 1
 
         for camera in self.cameras:
             self.trackers[camera["id"]] = self.components.get(
@@ -104,20 +141,23 @@ class Pipeline:
         self.person_reid_name = person_name
         self.vehicle_reid_name = vehicle_name
 
-        self.plate_detector = self.components.get("plate_detector")
-        if self.plate_detector is None:
+        plate_stage_enabled = bool(config.get("plate_stage_enabled", True))
+        self.plate_detector = self.components.get("plate_detector") if plate_stage_enabled else None
+        if plate_stage_enabled and self.plate_detector is None:
             entry = get_model(registry, config.get("plate_detector", "plate_yolov8n"), model_type="plate_detector")
             if entry and refresh_status(entry) == "ready":
                 try:
                     self.plate_detector = build_plate_detector(entry, config)
                 except FileNotFoundError:
                     self.plate_detector = None
-        self.ocr = self.components.get("ocr")
+        self.ocr = self.components.get("ocr") if plate_stage_enabled else None
         if self.ocr is None and self.plate_detector is not None:
             entry = get_model(registry, config.get("ocr", "paddleocr"), model_type="ocr")
             if entry and refresh_status(entry) == "ready":
                 try:
-                    self.ocr = build_ocr(entry, config)
+                    ocr_config = dict(config)
+                    ocr_config["ocr_threads"] = self.ocr_threads
+                    self.ocr = build_ocr(entry, ocr_config)
                 except (ImportError, ValueError):
                     self.ocr = None
 
@@ -155,9 +195,10 @@ class Pipeline:
         names = [(self.config.get("detector"), "detector", None),
                  (self.config.get("tracker"), "tracker", None),
                  (self.person_reid_name, "reid", "person"),
-                 (self.vehicle_reid_name, "reid", "vehicle"),
-                 (self.config.get("plate_detector"), "plate_detector", None),
-                 (self.config.get("ocr"), "ocr", None)]
+                 (self.vehicle_reid_name, "reid", "vehicle")]
+        if self.config.get("plate_stage_enabled", True):
+            names.extend([(self.config.get("plate_detector"), "plate_detector", None),
+                          (self.config.get("ocr"), "ocr", None)])
         for name, kind, domain in names:
             if not name:
                 continue
@@ -290,6 +331,47 @@ class Pipeline:
         })
 
     # ---------------- main loop ----------------
+    def _detect_item(self, item, frame_scope):
+        """Apply optional frame preprocessing and detect one frame on CPU."""
+        timings = {"preprocess": 0.0, "detect": 0.0}
+        frame = item["frame"]
+        if frame_scope:
+            start = time.perf_counter()
+            frame, _ = apply_preprocessing(frame, self.config.get("preprocessing"))
+            timings["preprocess"] = (time.perf_counter() - start) * 1000
+            item["frame"] = frame
+
+        if self.camera_workers == 1 or isinstance(self.detector, StubDetector):
+            self.detector.frame_index = item["frame_index"]
+        start = time.perf_counter()
+        detections = self.detector.detect(frame)
+        timings["detect"] = (time.perf_counter() - start) * 1000
+        return item, detections, timings
+
+    def _ordered_detections(self, items, frame_scope):
+        """Run bounded concurrent detection, yielding results in input order."""
+        if self.camera_workers <= 1:
+            for item in items:
+                yield self._detect_item(item, frame_scope)
+            return
+
+        pending = deque()
+        source = iter(items)
+        with ThreadPoolExecutor(max_workers=self.camera_workers,
+                                thread_name_prefix="camera-detect") as executor:
+            while True:
+                while len(pending) < self.camera_workers:
+                    item = next(source, None)
+                    if item is None:
+                        break
+                    future = executor.submit(self._detect_item, item, frame_scope)
+                    pending.append(future)
+                if not pending:
+                    break
+                # Futures are consumed in timestamp order even if later frames
+                # finish first, so trackers and identity galleries stay ordered.
+                yield pending.popleft().result()
+
     def run(self):
         """Process all cameras and write logs + summary; returns the summary."""
         set_seeds(0)
@@ -302,6 +384,12 @@ class Pipeline:
             if "info" not in camera:
                 camera["info"] = probe_video(camera["path"])
         manifest = build_manifest(config, self.cameras, self.registry, self._model_entries(), self.mode)
+        manifest["execution"] = {
+            "device": "cpu",
+            "camera_workers": self.camera_workers,
+            "detector_intra_op_threads": self.detector_threads,
+            "ocr_intra_op_threads": self.ocr_threads,
+        }
         write_manifest(self.run_dir, manifest)
 
         readers = [CameraReader(c["id"], c["path"], config.get("process_fps", 10),
@@ -311,7 +399,8 @@ class Pipeline:
         frame_scope = config.get("preprocessing", {}).get("scope", "crop") == "frame"
 
         try:
-            for item in merge_cameras(readers):
+            for item, detections, detection_timings in self._ordered_detections(
+                    merge_cameras(readers), frame_scope):
                 if self.cancel_event is not None and self.cancel_event.is_set():
                     break
                 self.step += 1
@@ -322,16 +411,7 @@ class Pipeline:
                 is_warmup = self.step <= warmup
                 timings = {stage: 0.0 for stage in STAGES}
                 timings["decode"] = item.get("decode_ms", 0.0)
-
-                if frame_scope:
-                    start = time.perf_counter()
-                    frame, _ = apply_preprocessing(frame, config.get("preprocessing"))
-                    timings["preprocess"] = (time.perf_counter() - start) * 1000
-
-                start = time.perf_counter()
-                self.detector.frame_index = item["frame_index"]
-                detections = self.detector.detect(frame)
-                timings["detect"] = (time.perf_counter() - start) * 1000
+                timings.update(detection_timings)
 
                 start = time.perf_counter()
                 outputs = self.trackers[camera_id].update(detections)
@@ -410,7 +490,10 @@ class Pipeline:
                  "vehicle_reid_model": self.vehicle_reid_name,
                  "plate_stage_enabled": self.plate_detector is not None,
                  "ocr_engine": self.config.get("ocr") if self.ocr else None,
-                 "seeded_targets": len(self.targets)}
+                 "seeded_targets": len(self.targets),
+                 "device": "cpu", "camera_workers": self.camera_workers,
+                 "detector_intra_op_threads": self.detector_threads,
+                 "ocr_intra_op_threads": self.ocr_threads}
         summary = self.logger.write_summary(manifest, system_rows, extra)
         if self.progress:
             self.progress(self.processed, int(total_estimate), done=True)

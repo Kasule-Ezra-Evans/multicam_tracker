@@ -3,8 +3,9 @@
 # or from a YAML file passed with --config.
 
 mode: benchmark            # benchmark | inspection
-device: cpu                # cpu | cuda
-threads: 0                 # 0 = number of physical CPU cores
+device: cpu                # video analysis always runs on CPU
+threads: 0                 # 0 = automatic CPU thread budget
+camera_workers: 0          # 0 = safe auto limit; 1 = sequential detector inference
 process_fps: 10            # processed frames per second (timestamp-based skipping)
 imgsz: 640                 # detector input size
 warmup_frames: 10          # excluded from timing statistics
@@ -34,6 +35,7 @@ embeddings_per_id: 5
 gallery_ttl_seconds: 1800
 
 car_linking: plate_then_appearance  # plate | appearance | plate_then_appearance
+plate_stage_enabled: true  # false skips plate detector and OCR entirely
 plate_detector: plate_yolov8n
 ocr: paddleocr             # paddleocr | seg_cnn | crnn
 paddleocr_mode: rec_only   # rec_only | det_rec (paddleocr only)

@@ -145,6 +145,29 @@ checked here.
 - `inspection`: live OpenCV window with boxes/IDs and a trails toggle (key T).
   Timings include display overhead; detailed graphs live in the web Replay tab.
 
+### CPU analysis speed controls
+
+Video analysis always uses ONNX Runtime's CPU provider. The `Fast preview`
+preset samples 5 frames/second at 480px. `People only · fast CPU` uses those
+settings and detects only people; it skips vehicle Re-ID, plate detection, and
+OCR. Use `Balanced` or `Most accurate` to restore people-and-car analysis.
+
+For multiple cameras, `camera_workers: 0` selects a conservative worker limit
+from the physical core count. Detection calls can overlap, while per-camera
+tracking and cross-camera identity matching still follow the shared timestamp
+order. Set `camera_workers: 1` to disable concurrent detection. The detector's
+thread budget shrinks as worker count rises to limit CPU oversubscription.
+RapidOCR's three ONNX sessions also receive explicit small CPU thread limits;
+they no longer leave their thread counts at the runtime's all-core default.
+The default `rec_only` mode now skips RapidOCR's text-detection and angle
+classification models because a plate crop has already been detected and
+cropped by the plate stage.
+
+Splitting a video into small chunks can cap memory and make interrupted work
+easier to resume, but it does not reduce the detection or OCR work per frame.
+It also needs overlap or track hand-off at chunk boundaries to avoid splitting
+identities, so the current speed controls target the measured inference work.
+
 ## Logs and metrics
 
 Each run writes `runs/<name>/`: `manifest.json`, `frames.csv`, `system.csv`,

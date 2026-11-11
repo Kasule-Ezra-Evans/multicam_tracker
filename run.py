@@ -96,7 +96,8 @@ def build_arg_parser():
     parser.add_argument("--mode", choices=["benchmark", "inspection"])
     parser.add_argument("--process-fps", dest="process_fps", type=float)
     parser.add_argument("--imgsz", type=int)
-    parser.add_argument("--device", choices=["cpu", "cuda"])
+    parser.add_argument("--camera-workers", dest="camera_workers", type=int,
+                        help="Concurrent CPU detector calls across cameras (0 = safe automatic limit)")
     parser.add_argument("--threads", type=int)
     parser.add_argument("--write-video", action="store_true")
     return parser
@@ -112,7 +113,8 @@ def main():
 
     overrides = {key: getattr(args, key) for key in
                  ("detector", "tracker", "reid", "vehicle_reid", "car_linking",
-                  "plate_detector", "ocr", "mode", "process_fps", "imgsz", "device", "threads")}
+                  "plate_detector", "ocr", "mode", "process_fps", "imgsz",
+                  "camera_workers", "threads")}
     config = load_config(args.config, overrides)
     if args.interactive:
         config = interactive_menu(config)

@@ -350,6 +350,7 @@ async function refreshModelCards() {
 const ADVANCED = [
   ["process_fps", "Frames analysed per second", 1, "How many frames per second to look at. Higher follows fast movement better but is slower."],
   ["imgsz", "Detector picture size", 32, "Size of the picture given to the detector. Bigger sees small distant objects better but is slower."],
+  ["camera_workers", "CPU camera workers (0 = auto)", 1, "Runs detector calls for different cameras at the same time, then applies tracking and matching in timestamp order. Use 1 to process cameras sequentially."],
   ["conf", "Detection certainty", 0.05, "Minimum confidence to accept a detection. Raise it to ignore faint guesses."],
   ["match_threshold", "Same-person strictness", 0.05, "How alike two people must look to be called the same person. Lower = stricter (fewer wrong merges)."],
   ["vehicle_match_threshold", "Same-car strictness", 0.05, "How alike two cars must look to be called the same car. Lower = stricter."],
@@ -371,12 +372,22 @@ function buildAdvanced() {
   box.appendChild(linking);
   linking.querySelector("select").value = config.car_linking;
   linking.querySelector("select").addEventListener("change", saveConfig);
+
+  const plates = document.createElement("div");
+  plates.innerHTML = `<label class="field-label">Plate detection and OCR</label>
+    <select id="adv-plate_stage_enabled" class="input">
+      <option value="true">On</option><option value="false">Off</option>
+    </select>`;
+  box.appendChild(plates);
+  plates.querySelector("select").value = config.plate_stage_enabled === false ? "false" : "true";
+  plates.querySelector("select").addEventListener("change", saveConfig);
 }
 function collectConfig() {
   const out = {};
   ROLES.forEach(([key]) => { out[key] = $("cfg-" + key).value; });
   ADVANCED.forEach(([key]) => { const el = $("adv-" + key); if (el) out[key] = Number(el.value); });
   const linking = $("adv-car_linking"); if (linking) out.car_linking = linking.value;
+  const plates = $("adv-plate_stage_enabled"); if (plates) out.plate_stage_enabled = plates.value === "true";
   return out;
 }
 let saveTimer = null;
@@ -883,9 +894,14 @@ $("play-canvas").addEventListener("mouseleave", () => drawHover(null));
 
 /* ---------------- presets ---------------- */
 const PRESETS = {
-  fast: { process_fps: 5, imgsz: 480, conf: 0.3, detector: "yolo11n", min_track_frames: 3 },
-  balanced: { process_fps: 10, imgsz: 640, conf: 0.25, detector: "yolo11n", min_track_frames: 5 },
-  accurate: { process_fps: 15, imgsz: 640, conf: 0.2, detector: "yolo11s", min_track_frames: 5 },
+  fast: { process_fps: 5, imgsz: 480, conf: 0.3, detector: "yolo11n", min_track_frames: 3,
+    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0 },
+  people_only_fast: { process_fps: 5, imgsz: 480, conf: 0.3, detector: "yolo11n", min_track_frames: 3,
+    classes: [0], plate_stage_enabled: false, vehicle_reid: "none", car_linking: "appearance", camera_workers: 0 },
+  balanced: { process_fps: 10, imgsz: 640, conf: 0.25, detector: "yolo11n", min_track_frames: 5,
+    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0 },
+  accurate: { process_fps: 15, imgsz: 640, conf: 0.2, detector: "yolo11s", min_track_frames: 5,
+    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0 },
 };
 document.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", async () => {
   const p = PRESETS[b.dataset.preset];

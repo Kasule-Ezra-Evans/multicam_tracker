@@ -14,14 +14,29 @@ import cv2
 import numpy as np
 
 from .plates import normalize_text
+from .onnx_backend import physical_cpu_cores
 
 
 class RapidOcrEngine:
     """PP-OCR mobile recognition through RapidOCR (ONNX Runtime, CPU)."""
 
-    def __init__(self, mode="rec_only", **kwargs):
+    def __init__(self, mode="rec_only", threads=0, **kwargs):
         from rapidocr_onnxruntime import RapidOCR
-        self.engine = RapidOCR()
+        thread_count = int(threads or 0)
+        if thread_count <= 0:
+            # RapidOCR owns three ONNX sessions; keep each one deliberately
+            # small so they do not each claim the whole CPU by default.
+            thread_count = max(1, physical_cpu_cores() // 8)
+        self.engine = RapidOCR(
+            use_det=mode == "det_rec",
+            use_cls=False,
+            use_rec=True,
+            intra_op_num_threads=thread_count,
+            inter_op_num_threads=1,
+            det_use_cuda=False, det_use_dml=False,
+            cls_use_cuda=False, cls_use_dml=False,
+            rec_use_cuda=False, rec_use_dml=False,
+        )
         self.mode = mode
         self.name = "paddleocr"
 
@@ -41,7 +56,12 @@ class RapidOcrEngine:
             return "", 0.0
         texts, scores = [], []
         for line in result:
-            text, score = line[1], float(line[2])
+            if len(line) >= 3:  # detection + recognition returns box, text, score
+                text, score = line[1], float(line[2])
+            elif len(line) >= 2:  # recognition-only returns text, score
+                text, score = line[0], float(line[1])
+            else:
+                continue
             if text:
                 texts.append(text)
                 scores.append(score)
@@ -145,7 +165,8 @@ def build_ocr(entry, config):
     engine = entry.get("engine", entry["name"])
     if engine == "paddleocr":
         try:
-            return RapidOcrEngine(mode=config.get("paddleocr_mode", "rec_only"))
+            return RapidOcrEngine(mode=config.get("paddleocr_mode", "rec_only"),
+                                  threads=config.get("ocr_threads", config.get("threads", 0)))
         except ImportError:
             raise ImportError(
                 "PaddleOCR ONNX engine unavailable. Install: pip install rapidocr_onnxruntime"

@@ -48,4 +48,7 @@ def load_config(user_path=None, overrides=None):
         config = deep_merge(config, load_yaml(user_path))
     # None overrides mean "not set" and are ignored.
     clean = {k: v for k, v in (overrides or {}).items() if v is not None}
-    return deep_merge(config, clean)
+    config = deep_merge(config, clean)
+    # Inference backends in this application are deliberately CPU-only.
+    config["device"] = "cpu"
+    return config

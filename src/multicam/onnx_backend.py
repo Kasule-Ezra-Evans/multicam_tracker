@@ -4,9 +4,20 @@ All learned models in this toolkit run through ONNX Runtime so the app works
 on machines where PyTorch's native DLL is blocked (e.g. Smart App Control).
 """
 
+import os
+
 import cv2
 import numpy as np
 import onnxruntime as ort
+
+
+def physical_cpu_cores():
+    """Return a conservative physical-core count for CPU thread budgeting."""
+    try:
+        import psutil
+        return max(1, int(psutil.cpu_count(logical=False) or 4))
+    except Exception:
+        return max(1, (os.cpu_count() or 4) // 2)
 
 
 def make_session(path, threads=0):
@@ -20,11 +31,7 @@ def make_session(path, threads=0):
     if threads and threads > 0:
         options.intra_op_num_threads = int(threads)
     else:
-        try:
-            import psutil
-            cores = psutil.cpu_count(logical=False) or 4
-        except Exception:
-            cores = 4
+        cores = physical_cpu_cores()
         options.intra_op_num_threads = max(2, cores // 4)
     options.inter_op_num_threads = 1
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
