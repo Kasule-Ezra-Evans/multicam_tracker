@@ -88,6 +88,27 @@ def register(app, workspace):
         guard(lambda: ds.undo(window))
         return guard(lambda: ds.next_question(window))
 
+    @app.get("/api/label/{name}/joins/next")
+    def label_join_next(name: str):
+        return dataset(name).next_join_review()
+
+    @app.post("/api/label/{name}/joins/answer")
+    def label_join_answer(name: str, body: dict = Body(...)):
+        ds = dataset(name)
+        guard(lambda: ds.review_join(body.get("window"), body.get("index"), body.get("answer")))
+        return ds.next_join_review()
+
+    @app.get("/api/label/{name}/lookalikes/next")
+    def label_lookalike_next(name: str):
+        return dataset(name).next_lookalike()
+
+    @app.post("/api/label/{name}/lookalikes/answer")
+    def label_lookalike_answer(name: str, body: dict = Body(...)):
+        ds = dataset(name)
+        verdict = "same" if body.get("answer") == "same" else "different"  # can't tell keeps them apart
+        guard(lambda: ds.decide_pair(body.get("a"), body.get("b"), verdict))
+        return ds.next_lookalike()
+
     @app.get("/api/label/{name}/lookalikes")
     def label_lookalikes(name: str):
         return dataset(name).lookalikes()

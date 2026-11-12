@@ -502,6 +502,69 @@ class Dataset:
             state["status"] = "todo"
             self._save()
 
+    # ------------------------------------------------------------ second look at joins
+    # A wrong "same" on a join merges two people, so every join gets a second,
+    # slower look. "Different" or "can't tell" separates the joined piece again.
+
+    def _joins(self):
+        order = {"test": 0, "val": 1, "train": 2}
+        windows = sorted(self.windows(), key=lambda w: (order.get(w["block"], 3), w["window"]))
+        for w in windows:
+            state = self.labels["windows"].get(w["window"], {})
+            for index, record in enumerate(state.get("history", [])):
+                if record["qid"].startswith("p:") and record["verdict"] == "same" and record["restore"]:
+                    yield w, index, record
+
+    def next_join_review(self):
+        with self.lock:
+            pending = [(w, i, r) for w, i, r in self._joins() if not r.get("reviewed")]
+            total = sum(1 for _ in self._joins())
+            for w, index, record in pending:
+                a, _, b = record["qid"][2:].partition("|")
+                left = [n for n, old in record["restore"].items() if old == a]
+                right = [n for n, old in record["restore"].items() if old == b]
+                current = self.labels["tracklets"]
+                together = [n for n in left + right if current.get(n) == current.get(right[0] if right else "")]
+                if not left or not right or len(together) < len(left) + len(right):
+                    record["reviewed"] = "changed later"  # already split or changed since: nothing to review
+                    continue
+                return {"done": False, "window": w["window"], "block": w["block"], "index": index,
+                        "left": self._side([self.tracklets[n] for n in left]),
+                        "right": self._side([self.tracklets[n] for n in right]),
+                        "answered": total - len(pending), "remaining": len(pending)}
+            self._save()
+            return {"done": True, "answered": total, "remaining": 0}
+
+    def review_join(self, window, index, verdict):
+        if verdict not in ("same", "different", "unsure"):
+            raise ValueError("Unknown answer")
+        with self.lock:
+            record = self._state(window)["history"][int(index)]
+            if not record["qid"].startswith("p:"):
+                raise ValueError("Not a join")
+            if verdict != "same":
+                a, _, b = record["qid"][2:].partition("|")
+                right = [n for n, old in record["restore"].items() if old == b]
+                person = self._new_person(window)
+                for n in right:
+                    self.labels["tracklets"][n] = person
+                self._state(window)["apart"].append("|".join(sorted((a, person))))
+            record["reviewed"] = verdict
+            self._save()
+
+    # ------------------------------------------------------------ lookalike check, one at a time
+    def next_lookalike(self):
+        data = self.lookalikes(limit=1)
+        if not data["pairs"]:
+            return {"done": True, "answered": data["decided"], "remaining": 0}
+        pair = data["pairs"][0]
+        people = self._done_people()
+        return {"done": False, "a": pair["a"], "b": pair["b"], "kind": pair["kind"],
+                "a_block": pair["a_block"], "b_block": pair["b_block"],
+                "left": self._side([self.tracklets[n] for n in people[pair["a"]]["tracklets"]]),
+                "right": self._side([self.tracklets[n] for n in people[pair["b"]]["tracklets"]]),
+                "answered": data["decided"], "remaining": data["remaining"]}
+
     def next_window(self):
         """The first unfinished, ready window: test first, then validation, then training."""
         order = {"test": 0, "val": 1, "train": 2}

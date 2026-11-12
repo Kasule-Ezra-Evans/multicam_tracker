@@ -84,11 +84,21 @@ const Labeling = (() => {
     const open = info.windows.find((w) => w.window === st.window && w.status !== "done" && w.ready);
     st.window = open ? st.window : info.window;
     if (!st.window) {
-      const waiting = info.windows.some((w) => !w.ready);
+      if (info.windows.some((w) => !w.ready && w.status !== "done")) {
+        body.innerHTML = `<div class="card"><p class="eyebrow">Your task now</p>
+          <h3 class="mt-1 font-display text-xl">Nothing to do yet</h3>
+          <p class="mt-2 text-sm text-taupe">The next windows are still being prepared from the footage. Come back later.</p></div>`;
+        return;
+      }
+      const joins = await api(`${base()}/joins/next`);
+      if (!joins.done) return drawPairTask("joins", joins);
+      const look = await api(`${base()}/lookalikes/next`);
+      if (!look.done) return drawPairTask("lookalikes", look);
+      st.question = null;
       body.innerHTML = `<div class="card"><p class="eyebrow">Your task now</p>
-        <h3 class="mt-1 font-display text-xl">${waiting ? "Nothing to do yet" : "All windows are checked ✓"}</h3>
-        <p class="mt-2 text-sm text-taupe">${waiting ? "The next windows are still being prepared from the footage. Come back later."
-          : "Next: the lookalike check (Other tools → Lookalike check), then export."}</p></div>`;
+        <h3 class="mt-1 font-display text-xl">Labelling is complete ✓</h3>
+        <p class="mt-2 text-sm text-taupe">Every window, every join and every lookalike pair has been decided.
+          Tell the assistant; it exports the training set and scores the app against your answer key.</p></div>`;
       return;
     }
     const q = await api(`${base()}/window/${encodeURIComponent(st.window)}/question`);
@@ -147,6 +157,58 @@ const Labeling = (() => {
     </div>`;
     body.querySelectorAll("[data-answer]").forEach((b) => b.addEventListener("click", () => send("answer", b.dataset.answer)));
     $("lab-undo").onclick = () => send("undo");
+  }
+
+  // Task 2 (second look at joins) and task 3 (lookalikes): same one-question layout.
+  const PAIR_TASKS = {
+    joins: {
+      number: 2, title: "Second look at your joins",
+      why: "Each of these was joined as one person. A wrong join teaches the model a mistake, so look again, slowly: trousers, shoes, bags, hair.",
+      prompt: "Second look: are these two the same person?",
+    },
+    lookalikes: {
+      number: 3, title: "Lookalike check between windows",
+      why: "These people come from different minutes and look alike. If they are one person, the app joins them (same set) or removes them from the test (training vs test), so the test only has people the model never saw.",
+      prompt: "Are these two the same person?",
+    },
+  };
+
+  function drawPairTask(kind, data) {
+    const task = PAIR_TASKS[kind];
+    st.question = { pairTask: kind, data };
+    const done = data.answered, left = data.remaining;
+    const pct = Math.round(100 * done / Math.max(1, done + left));
+    const from = kind === "joins" ? `${BLOCK[data.block] || ""} window ${esc(data.window)}`
+      : `${BLOCK[data.a_block]} vs ${BLOCK[data.b_block]}`;
+    $("lab-body").innerHTML = `<div class="card"><p class="eyebrow">Your task now · task ${task.number} of 3</p>
+      <h3 class="mt-1 font-display text-xl">${task.title}</h3>
+      <p class="mt-1 text-sm text-taupe">${task.why}</p>
+      <div class="mt-3 h-2 overflow-hidden rounded-full bg-sand"><div class="h-full rounded-full bg-caramel" style="width:${pct}%"></div></div>
+      <p class="mt-1 text-xs text-taupe">${done} done · ${left} left</p></div>
+    <div class="card mt-4">
+      <p class="font-display text-2xl">${task.prompt}</p>
+      <p class="mt-1 text-sm text-taupe">${from} · take about 10 seconds; when in doubt choose Can't tell.</p>
+      <div class="mt-4 flex flex-wrap gap-4">${side("Left", data.left)}${side("Right", data.right)}</div>
+      <div class="mt-5 flex flex-wrap items-center gap-2">
+        <button class="btn-primary min-w-[170px]" data-answer="same">Same person <kbd class="ml-1 opacity-70">Y</kbd></button>
+        <button class="btn-ghost min-w-[170px]" data-answer="different">Different people <kbd class="ml-1 opacity-70">N</kbd></button>
+        <button class="btn-ghost" data-answer="unsure">Can't tell <kbd class="ml-1 opacity-70">U</kbd></button>
+      </div></div>`;
+    $("lab-body").querySelectorAll("[data-answer]").forEach((b) => b.addEventListener("click", () => sendPair(b.dataset.answer)));
+  }
+
+  async function sendPair(answer) {
+    if (st.busy || !st.question?.pairTask) return;
+    st.busy = true;
+    const { pairTask, data } = st.question;
+    try {
+      const next = pairTask === "joins"
+        ? await jsonPost(`${base()}/joins/answer`, { window: data.window, index: data.index, answer })
+        : await jsonPost(`${base()}/lookalikes/answer`, { a: data.a, b: data.b, answer });
+      if (next.done) { st.busy = false; renderGuided(); return; }
+      drawPairTask(pairTask, next);
+    } catch (e) { toast(e.message, "error"); }
+    st.busy = false;
   }
 
   async function send(kind, answer) {
@@ -368,6 +430,11 @@ const Labeling = (() => {
     if (st.mode === "guided") {
       const key = event.key.toLowerCase();
       const answers = { y: "same", n: "different", u: "unsure", j: "unusable" };
+      if (st.question?.pairTask) {
+        const pick = { y: "same", n: "different", u: "unsure" }[key];
+        if (pick) { event.preventDefault(); sendPair(pick); }
+        return;
+      }
       if (key === "z") { event.preventDefault(); send("undo"); return; }
       if (answers[key] && st.question && (key !== "j" || st.question.kind === "member")) {
         event.preventDefault();

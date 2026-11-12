@@ -149,3 +149,18 @@ def test_guided_different_moves_the_piece_out(toy):
     piece = q["question"]["id"][2:]
     toy.answer("train01", q["question"]["id"], "different")
     assert person_of(toy, piece) != group or person_of(toy, "r1") != person_of(toy, "r2")
+
+
+def test_second_look_can_undo_a_wrong_join(toy):
+    toy.window_view("train01")
+    toy.split("train01", ["b2"])                       # make blue two groups, so a join is asked
+    q = toy.next_question("train01")
+    while not q["done"]:
+        toy.answer("train01", q["question"]["id"], "same")   # say "same" to everything, like a hurried labeller
+        q = toy.next_question("train01")
+    assert person_of(toy, "b1") == person_of(toy, "b2")
+    review = toy.next_join_review()
+    while not review["done"]:
+        toy.review_join(review["window"], review["index"], "different")
+        review = toy.next_join_review()
+    assert person_of(toy, "b1") != person_of(toy, "b2")      # the second look separated them again
