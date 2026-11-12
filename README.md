@@ -210,6 +210,25 @@ python tools/reid_benchmark.py --tracklets datasets/tracklets/first_try
 or our own fine-tuned ones) into ONNX for the app; `training/osnet/` holds the
 MIT-licensed OSNet architecture used for training.
 
+## Training our own Re-ID model
+
+Full path, with what needs a person and why: [docs/TRAINING_GUIDE.md](docs/TRAINING_GUIDE.md).
+
+1. `tools/make_tracklets.py` cuts the footage into clean single-person pieces in
+   separate **train / validation / test time blocks** (gaps between them).
+2. **Label people** (Research section of the app): the app proposes who is who
+   per one-minute window, a person corrects it; a lookalike check joins people
+   across windows and removes anyone who appears in both training and test.
+3. *Export training set* writes a Market-1501-style dataset (`datasets/reid/`).
+4. `tools/score_run.py --analyse` scores the app against the labelled test
+   windows (cross-camera precision / recall / F1): the answer key.
+5. `tools/pack_for_colab.py` + `training/colab_train.ipynb` fine-tune OSNet-AIN
+   on a free GPU (`training/train_osnet.py`: classifier warm-up, cross-entropy +
+   triplet loss, validation every epoch, checkpoints on Google Drive with
+   automatic resume, test scored once at the end, ONNX export).
+6. `tools/eval_reid_dataset.py` compares the off-the-shelf and our model on the
+   same test people with the same metric code.
+
 ## Datasets
 
 - **Your own footage** (main source from now on): `tools/make_tracklets.py`

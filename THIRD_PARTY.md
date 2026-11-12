@@ -12,6 +12,7 @@ redistribution, especially the AGPL-3.0 Ultralytics components.
 | anriha/osnet_x0_25_msmt17 | OSNet MSMT17 ONNX weights | check repo (OSNet MIT; MSMT17 dataset terms apply) |
 | Intel Open Model Zoo person-reidentification-retail-0277/0286/0287/0288 | Re-ID models (OpenVINO IR) | Apache-2.0 |
 | ONNX Runtime | inference backend | MIT |
+| PyTorch / torchvision | training only (Colab / Kaggle), not needed to run the app | BSD-3-Clause |
 | ONNX | model format / param counting | Apache-2.0 |
 | OpenCV (opencv-python) | image/video I/O, geometry | Apache-2.0 |
 | NumPy / SciPy / pandas | numerics, Hungarian, tables | BSD-3-Clause |

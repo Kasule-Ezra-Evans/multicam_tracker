@@ -23,12 +23,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "osnet"))
 
 
-def build(arch):
+def build(arch, num_classes=1, loss="softmax"):
     import osnet
     import osnet_ain
     for module in (osnet, osnet_ain):
         if hasattr(module, arch):
-            return getattr(module, arch)(num_classes=1, pretrained=False)
+            return getattr(module, arch)(num_classes=num_classes, pretrained=False, loss=loss)
     raise SystemExit(f"Unknown architecture {arch}")
 
 

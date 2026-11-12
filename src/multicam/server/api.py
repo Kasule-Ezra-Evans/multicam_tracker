@@ -496,6 +496,8 @@ def create_app(workspace=None):
     register_investigation(app, RUNS_DIR, jobs)
     from .experimental import register as register_experimental
     register_experimental(app, RUNS_DIR, jobs, workspace)
+    from .labeling_api import register as register_labeling
+    register_labeling(app, workspace)
 
     # ---------------- static frontend ----------------
     if WEB_DIR.exists():

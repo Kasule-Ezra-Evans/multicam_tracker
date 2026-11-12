@@ -7,7 +7,7 @@
  */
 module.exports = {
   content: ["./web/static/index.html", "./web/static/app.js", "./web/static/investigate.js",
-            "./web/static/experimental.js", "./web/static/player.js"],
+            "./web/static/experimental.js", "./web/static/player.js", "./web/static/label.js"],
   theme: {
     extend: {
       colors: {

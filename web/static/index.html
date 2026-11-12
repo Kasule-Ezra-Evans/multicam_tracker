@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Multi-Camera Tracker</title>
   <link rel="stylesheet" href="/static/fonts.css?v=2">
-  <link rel="stylesheet" href="/static/tailwind.css?v=7">
+  <link rel="stylesheet" href="/static/tailwind.css?v=8">
 </head>
 <body class="min-h-screen">
 <div class="flex min-h-screen flex-col lg:flex-row">
@@ -34,6 +34,8 @@
         <p class="side-title">Research</p>
         <button data-step="compare" class="step-btn"><span class="step-dot step-idle" data-dot="compare">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"></path></svg></span>Compare settings</button>
+        <button data-step="label" class="step-btn"><span class="step-dot step-idle" data-dot="label">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M20 12l-8 8-9-9V3h8z"></path><circle cx="7.5" cy="7.5" r="1.5"></circle></svg></span>Label people</button>
         <button id="open-library" class="step-btn"><span class="step-dot step-idle">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4 5h6v14H4zM14 5h6v14h-6z"></path></svg></span>Model library</button>
       </div>
@@ -244,6 +246,17 @@
       <div id="charts" class="mt-3 grid gap-4 md:grid-cols-2"></div>
       </div>
     </section>
+    <!-- RESEARCH : LABEL PEOPLE (our own training data) -->
+    <section id="panel-label" class="panel hidden">
+      <p class="eyebrow">Research · Training data</p>
+      <h2 class="mt-1">Label people</h2>
+      <p class="panel-intro">Teach the system who is who on <i>our</i> cameras. The app has cut the footage into short,
+        clean pieces of people walking and guessed who belongs together; you correct the guesses. The result becomes
+        the training set (and the test set) for our own Re-ID model. Test, validation and training come from separate
+        times of the recording, so the model is always tested on people it never saw.</p>
+      <div id="label-root" class="mt-5"></div>
+    </section>
+
     <!-- STEP 6 : COMPARE -->
     <section id="panel-compare" class="panel hidden">
       <p class="eyebrow">Research</p>
@@ -314,9 +327,10 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/app.js?v=16"></script>
   <script src="/static/player.js?v=3"></script>
   <script src="/static/investigate.js?v=7"></script>
   <script src="/static/experimental.js?v=1"></script>
+  <script src="/static/label.js?v=2"></script>
 </body>
 </html>

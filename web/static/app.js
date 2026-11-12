@@ -47,7 +47,7 @@ function download(filename, blobOrUrl) {
 }
 
 /* ---------------- wizard steps ---------------- */
-const STEPS = ["upload", "select", "models", "run", "results", "compare"];
+const STEPS = ["upload", "select", "models", "run", "results", "compare", "label"];
 const stepDone = { upload: false, select: false, models: false, run: false, results: false };
 function showStep(name) {
   if (name !== "results" && location.hash) history.replaceState(null, "", location.pathname);
@@ -64,6 +64,7 @@ function showStep(name) {
   if (name === "run") refreshRuns();
   if (name === "results") refreshReplayRuns();
   if (name === "compare") refreshComparePanel();
+  if (name === "label" && typeof Labeling !== "undefined") Labeling.open();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 document.querySelectorAll("#stepper .step-btn[data-step]").forEach((b) => b.addEventListener("click", () => showStep(b.dataset.step)));
@@ -1256,7 +1257,16 @@ $("rr-run").addEventListener("click", async () => {
 
 /* ---------------- init ---------------- */
 async function openFromLink() {
-  // #investigate/<analysis id>/<person or car id>: open that case directly.
+  // #label or #label/<dataset>/<window>: the "Label people" page.
+  const label = location.hash.match(/^#label(?:\/([^/]+)(?:\/([^/]+))?)?$/);
+  if (label) {
+    const hash = location.hash;
+    if (typeof Labeling !== "undefined" && label[1]) Labeling.preset(decodeURIComponent(label[1]), label[2] && decodeURIComponent(label[2]));
+    showStep("label");
+    history.replaceState(null, "", hash);
+    return true;
+  }
+  // #investigate/<analysis id>/<person id>: open that case directly.
   const match = location.hash.match(/^#investigate\/([^/]+)(?:\/(\d+))?/);
   if (!match) return false;
   const run = decodeURIComponent(match[1]);
