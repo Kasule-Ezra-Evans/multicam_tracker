@@ -66,6 +66,28 @@ def register(app, workspace):
         guard(lambda: ds.set_status(window, body.get("status")))
         return ds.stats()
 
+    @app.get("/api/label/{name}/next-window")
+    def label_next_window(name: str):
+        ds = dataset(name)
+        return {"window": ds.next_window(), "stats": ds.stats(), "windows": ds.windows()}
+
+    @app.get("/api/label/{name}/window/{window}/question")
+    def label_question(name: str, window: str):
+        ds = dataset(name)
+        return guard(lambda: ds.next_question(window))
+
+    @app.post("/api/label/{name}/window/{window}/answer")
+    def label_answer(name: str, window: str, body: dict = Body(...)):
+        ds = dataset(name)
+        guard(lambda: ds.answer(window, body.get("id", ""), body.get("answer")))
+        return guard(lambda: ds.next_question(window))
+
+    @app.post("/api/label/{name}/window/{window}/undo")
+    def label_undo(name: str, window: str):
+        ds = dataset(name)
+        guard(lambda: ds.undo(window))
+        return guard(lambda: ds.next_question(window))
+
     @app.get("/api/label/{name}/lookalikes")
     def label_lookalikes(name: str):
         return dataset(name).lookalikes()

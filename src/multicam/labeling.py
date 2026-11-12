@@ -53,11 +53,10 @@ _CACHE = {}
 
 
 def list_datasets():
-    out = []
-    for folder in sorted(DATASETS.glob("*")):
-        if (folder / "tracklets.csv").exists():
-            out.append(folder.name)
-    return out
+    """Labelling datasets, the newest train/val/test-planned one first."""
+    folders = [f for f in DATASETS.glob("*") if (f / "tracklets.csv").exists()]
+    folders.sort(key=lambda f: (not (f / "plan.json").exists(), -f.stat().st_mtime))
+    return [f.name for f in folders]
 
 
 def get_dataset(name, embedder=None, model_name="model", thresholds=None):
@@ -366,6 +365,149 @@ class Dataset:
             state["seconds"] = round(state.get("seconds", 0) + (now - last), 1)
         state["last_edit"] = now
         self._save()
+
+    # ------------------------------------------------------------ guided questions
+    # One question at a time: "are these the same person?". Two kinds:
+    #   member  does this piece belong with the rest of its group?
+    #           (asked for every piece of every group; "different" or "can't
+    #           tell" moves it out on its own)
+    #   pair    are these two groups the same person? (closest pairs first;
+    #           "same" joins them, anything else keeps them apart)
+    # When no questions are left the window is marked done.
+
+    def _state(self, window):
+        state = self.labels["windows"].setdefault(window, {"status": "todo"})
+        state.setdefault("checked", [])
+        state.setdefault("apart", [])
+        state.setdefault("history", [])
+        return state
+
+    def _groups(self, window):
+        groups = defaultdict(list)
+        for t in self._window_rows(window):
+            groups[self.labels["tracklets"][t["tracklet"]]].append(t)
+        return groups
+
+    @staticmethod
+    def _anchor(members):
+        return max(members, key=lambda t: (t["crops"], -t["start"]))
+
+    def _pictures(self, tracklets, count=4):
+        """Up to ``count`` evenly spread pictures, one camera after another."""
+        files = []
+        for t in tracklets:
+            picks = np.linspace(0, len(t["files"]) - 1, min(2, len(t["files"]))).round().astype(int)
+            files += [(t["camera"], t["files"][i][1]) for i in sorted(set(picks.tolist()))]
+        if len(files) > count:
+            files = [files[i] for i in np.linspace(0, len(files) - 1, count).round().astype(int)]
+        return [{"camera": c, "path": f} for c, f in files]
+
+    def _side(self, tracklets):
+        cams = sorted({t["camera"] for t in tracklets})
+        return {"pictures": self._pictures(tracklets), "cameras": cams,
+                "from": min(t["start"] for t in tracklets), "to": max(t["end"] for t in tracklets)}
+
+    def next_question(self, window):
+        with self.lock:
+            self.window_view(window)  # makes sure the window has a first guess
+            state = self._state(window)
+            groups = self._groups(window)
+            checked = set(state["checked"])
+            remaining_members = 0
+            question = None
+            for person, members in sorted(groups.items()):
+                if person == JUNK or len(members) < 2:
+                    continue
+                anchor = self._anchor(members)
+                for t in sorted(members, key=lambda t: (t["camera"], t["start"])):
+                    if t is anchor or t["tracklet"] in checked:
+                        continue
+                    remaining_members += 1
+                    if question is None:
+                        others = [m for m in members if m["tracklet"] in checked or m is anchor]
+                        question = {"id": f"m:{t['tracklet']}", "kind": "member",
+                                    "prompt": "Is the person on the right the same as the person on the left?",
+                                    "left": self._side(others), "right": self._side([t])}
+            apart = set(state["apart"])
+            pairs = [s for s in self._suggestions(groups, limit=10_000)
+                     if "|".join(sorted((s["a"], s["b"]))) not in apart]
+            if question is None and pairs:
+                s = pairs[0]
+                question = {"id": f"p:{s['a']}|{s['b']}", "kind": "pair",
+                            "prompt": "Are these two the same person?",
+                            "left": self._side(groups[s["a"]]), "right": self._side(groups[s["b"]])}
+            answered = len(state["history"])
+            if question is None:
+                if state.get("status") != "done":
+                    state["status"] = "done"
+                    state["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    self._save()
+                return {"done": True, "answered": answered,
+                        "people": sum(1 for p in groups if p != JUNK)}
+            return {"done": False, "question": question, "answered": answered,
+                    "remaining": remaining_members + len(pairs)}
+
+    def answer(self, window, qid, verdict):
+        """verdict: same | different | unsure | unusable (the right-hand piece)."""
+        if verdict not in ("same", "different", "unsure", "unusable"):
+            raise ValueError("Unknown answer")
+        with self.lock:
+            state = self._state(window)
+            kind, _, rest = qid.partition(":")
+            snapshot = {}
+            record = {"qid": qid, "verdict": verdict, "restore": snapshot, "checked": None, "apart": None}
+            if kind == "m":
+                name = rest
+                if name not in self.tracklets or self.tracklets[name]["window"] != window:
+                    raise ValueError("That piece is not in this window")
+                snapshot[name] = self.labels["tracklets"][name]
+                if verdict == "unusable":
+                    self.labels["tracklets"][name] = JUNK
+                elif verdict != "same":  # different or can't tell: keep them apart
+                    self.labels["tracklets"][name] = self._new_person(window)
+                state["checked"].append(name)
+                record["checked"] = name
+            elif kind == "p":
+                a, _, b = rest.partition("|")
+                if verdict == "same":
+                    names = [n for n, p in self.labels["tracklets"].items()
+                             if p in (a, b) and self.tracklets.get(n, {}).get("window") == window]
+                    for n in names:
+                        snapshot[n] = self.labels["tracklets"][n]
+                    for n in names:
+                        self.labels["tracklets"][n] = a
+                else:
+                    key = "|".join(sorted((a, b)))
+                    state["apart"].append(key)
+                    record["apart"] = key
+            else:
+                raise ValueError("Unknown question")
+            if state.get("status") == "done":
+                state["status"] = "todo"
+            state["history"].append(record)
+            self._touch(window)
+
+    def undo(self, window):
+        with self.lock:
+            state = self._state(window)
+            if not state["history"]:
+                raise ValueError("Nothing to undo")
+            record = state["history"].pop()
+            for name, person in record["restore"].items():
+                self.labels["tracklets"][name] = person
+            if record["checked"] and record["checked"] in state["checked"]:
+                state["checked"].remove(record["checked"])
+            if record["apart"] and record["apart"] in state["apart"]:
+                state["apart"].remove(record["apart"])
+            state["status"] = "todo"
+            self._save()
+
+    def next_window(self):
+        """The first unfinished, ready window: test first, then validation, then training."""
+        order = {"test": 0, "val": 1, "train": 2}
+        candidates = [w for w in self.windows() if w["ready"] and w["status"] != "done"]
+        candidates.sort(key=lambda w: (order.get(w["block"], 3), w["window"]))
+        return candidates[0]["window"] if candidates else None
 
     # ------------------------------------------------------------ people across windows
     def _done_people(self):

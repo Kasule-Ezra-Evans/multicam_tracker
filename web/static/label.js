@@ -1,11 +1,11 @@
 /* "Label people": build our own Re-ID training set from tracklets.
  *
- * The app proposes who is who in each one-minute window; the person labelling
- * corrects it. Keyboard: M = same person, O = move out (someone else),
- * J = not usable, D = window done, Esc = clear selection.
+ * Default: one task (a window) and one question at a time: "are these the
+ * same person?" Keys: Y same, N different, U can't tell, J not usable, Z undo.
+ * The card editor (advanced) and the lookalike check are under "Other tools".
  */
 const Labeling = (() => {
-  const st = { dataset: null, window: null, view: null, selected: new Set(), dismissed: new Set(), mode: "windows" };
+  const st = { dataset: null, window: null, view: null, selected: new Set(), dismissed: new Set(), mode: "guided", question: null, busy: false };
   const esc = (v) => escapeHtml(v);
   const img = (path) => `/api/label/${encodeURIComponent(st.dataset)}/image?path=${encodeURIComponent(path)}`;
   const BLOCK = { train: "Training", val: "Validation", test: "Test" };
@@ -22,20 +22,24 @@ const Labeling = (() => {
       return;
     }
     if (!st.dataset || !sets.some((s) => s.name === st.dataset)) {
-      st.dataset = (sets.find((s) => s.name !== "first_try") || sets[0]).name;
+      st.dataset = sets[0].name;  // the server lists the current (planned, newest) dataset first
     }
     box.innerHTML = `
-      <div class="flex flex-wrap items-end gap-3">
-        <label class="w-56"><span class="field-label">Dataset</span>
-          <select id="lab-dataset" class="input">${sets.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("")}</select></label>
-        <div class="tabs" role="tablist">
-          <button class="tab-btn" data-mode="windows">Label windows</button>
-          <button class="tab-btn" data-mode="lookalikes">Lookalike check</button>
+      <div id="lab-stats" class="flex flex-wrap gap-3"></div>
+      <div id="lab-body" class="mt-5"></div>
+      <details class="mt-10 text-sm" id="lab-tools">
+        <summary class="cursor-pointer text-taupe">Other tools (not needed for your current task)</summary>
+        <div class="mt-3 flex flex-wrap items-end gap-3">
+          <label class="w-56"><span class="field-label">Dataset</span>
+            <select id="lab-dataset" class="input">${sets.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("")}</select></label>
+          <div class="tabs" role="tablist">
+            <button class="tab-btn" data-mode="guided">Questions</button>
+            <button class="tab-btn" data-mode="windows">All cards (advanced)</button>
+            <button class="tab-btn" data-mode="lookalikes">Lookalike check</button>
+          </div>
+          <button id="lab-export" class="btn-ghost ml-auto">Export training set</button>
         </div>
-        <button id="lab-export" class="btn-ghost ml-auto">Export training set</button>
-      </div>
-      <div id="lab-stats" class="mt-4 flex flex-wrap gap-3"></div>
-      <div id="lab-body" class="mt-5"></div>`;
+      </details>`;
     $("lab-dataset").value = st.dataset;
     $("lab-dataset").onchange = () => { st.dataset = $("lab-dataset").value; st.window = null; render(); };
     box.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => { st.mode = b.dataset.mode; render(); }));
@@ -51,6 +55,7 @@ const Labeling = (() => {
 
   function renderStats(stats) {
     const stat = (label, value, tip) => `<div class="stat tip" data-tip="${esc(tip)}"><p class="stat-label">${label}</p><p class="stat-value">${value}</p></div>`;
+    if (st.mode === "guided") return;
     $("lab-stats").innerHTML =
       stat("Windows done", `${stats.windows_done}/${stats.windows_total}`, "One-minute windows you have finished checking. Only finished windows are used.") +
       stat("Training people", stats.train.people, `${stats.train.multi_camera_people} of them seen in 2 or more cameras; ${stats.train.pictures} pictures.`) +
@@ -59,8 +64,107 @@ const Labeling = (() => {
       stat("Your time", `${stats.minutes_spent} min`, "Time spent editing windows (pauses longer than 5 minutes are not counted).");
   }
 
+  // ---------------------------------------------------------------- guided
+  const base = () => `/api/label/${encodeURIComponent(st.dataset)}`;
+
+  function renderProgress(windows) {
+    const part = (block) => {
+      const ws = windows.filter((w) => w.block === block);
+      const done = ws.filter((w) => w.status === "done").length;
+      return `<span class="${done === ws.length && ws.length ? "text-sage" : ""}">${BLOCK[block]} <b class="font-mono">${done}/${ws.length}</b></span>`;
+    };
+    $("lab-stats").innerHTML = `<p class="text-sm text-taupe">Windows checked: ${part("test")} · ${part("val")} · ${part("train")}</p>`;
+  }
+
+  async function renderGuided() {
+    const body = $("lab-body");
+    body.innerHTML = '<p class="text-sm text-taupe">Loading your next task…</p>';
+    const info = await api(`${base()}/next-window`);
+    renderProgress(info.windows);
+    const open = info.windows.find((w) => w.window === st.window && w.status !== "done" && w.ready);
+    st.window = open ? st.window : info.window;
+    if (!st.window) {
+      const waiting = info.windows.some((w) => !w.ready);
+      body.innerHTML = `<div class="card"><p class="eyebrow">Your task now</p>
+        <h3 class="mt-1 font-display text-xl">${waiting ? "Nothing to do yet" : "All windows are checked ✓"}</h3>
+        <p class="mt-2 text-sm text-taupe">${waiting ? "The next windows are still being prepared from the footage. Come back later."
+          : "Next: the lookalike check (Other tools → Lookalike check), then export."}</p></div>`;
+      return;
+    }
+    const q = await api(`${base()}/window/${encodeURIComponent(st.window)}/question`);
+    drawQuestion(info.windows, q);
+  }
+
+  function side(label, data) {
+    return `<div class="min-w-0 flex-1 rounded-xl bg-cream p-3">
+      <p class="text-xs font-semibold uppercase tracking-wide text-taupe">${label}</p>
+      <div class="mt-2 flex flex-wrap gap-2">${data.pictures.map((pic) => `
+        <figure class="text-center"><img src="${img(pic.path)}" alt="" class="h-48 w-24 rounded-lg bg-sand object-contain">
+        <figcaption class="mt-0.5 text-[11px] text-taupe">${esc(pic.camera)}</figcaption></figure>`).join("")}</div>
+      <p class="mt-1 text-xs text-taupe">${data.cameras.length} camera${data.cameras.length > 1 ? "s" : ""} · ${mmss(data.from)}–${mmss(data.to)}</p>
+    </div>`;
+  }
+
+  function drawQuestion(windows, q) {
+    const body = $("lab-body");
+    const w = windows.find((x) => x.window === st.window) || { window: st.window, block: "" };
+    const testIndex = windows.filter((x) => x.block === w.block).findIndex((x) => x.window === w.window) + 1;
+    const total = windows.filter((x) => x.block === w.block).length;
+    const header = `<p class="eyebrow">Your task now</p>
+      <h3 class="mt-1 font-display text-xl">Check window ${esc(w.window)} <span class="text-base font-normal text-taupe">· ${BLOCK[w.block] || ""} window ${testIndex} of ${total}</span></h3>`;
+    if (q.done) {
+      st.question = null;
+      body.innerHTML = `<div class="card">${header}
+        <p class="mt-3 text-lg">✓ Finished. You answered ${q.answered} questions; this window has ${q.people} people.</p>
+        <div class="mt-4 flex gap-2"><button class="btn-primary" id="lab-next">Start the next task →</button>
+        <button class="btn-ghost" id="lab-undo">↶ Undo my last answer</button></div></div>`;
+      $("lab-next").onclick = () => { st.window = null; renderGuided(); };
+      $("lab-undo").onclick = () => send("undo");
+      return;
+    }
+    st.question = q.question;
+    const done = q.answered, left = q.remaining;
+    const pct = Math.round(100 * done / Math.max(1, done + left));
+    const member = q.question.kind === "member";
+    body.innerHTML = `<div class="card">${header}
+      <p class="mt-1 text-sm text-taupe">Answer one question at a time. When the questions run out, this window is finished.</p>
+      <div class="mt-3 h-2 overflow-hidden rounded-full bg-sand"><div class="h-full rounded-full bg-caramel" style="width:${pct}%"></div></div>
+      <p class="mt-1 text-xs text-taupe">${done} answered · about ${left} left</p>
+    </div>
+    <div class="card mt-4">
+      <p class="font-display text-2xl">${esc(q.question.prompt)}</p>
+      <p class="mt-1 text-sm text-taupe">Look at clothes, bags, hair, shoes and build. Ignore the camera angle and the light.</p>
+      <div class="mt-4 flex flex-wrap gap-4">${side(member ? "Left: the group so far" : "Left", q.question.left)}
+        ${side(member ? "Right: one more piece" : "Right", q.question.right)}</div>
+      <div class="mt-5 flex flex-wrap items-center gap-2">
+        <button class="btn-primary min-w-[170px]" data-answer="same">Same person <kbd class="ml-1 opacity-70">Y</kbd></button>
+        <button class="btn-ghost min-w-[170px]" data-answer="different">Different people <kbd class="ml-1 opacity-70">N</kbd></button>
+        <button class="btn-ghost" data-answer="unsure">Can't tell <kbd class="ml-1 opacity-70">U</kbd></button>
+        ${member ? `<button class="btn-ghost text-xs" data-answer="unusable" title="Half a person, two people in one picture, or not a person">Right picture is unusable <kbd class="ml-1 opacity-70">J</kbd></button>` : ""}
+        <button class="ml-auto text-sm text-taupe hover:text-espresso" id="lab-undo" ${done ? "" : "disabled"}>↶ Undo <kbd class="opacity-70">Z</kbd></button>
+      </div>
+      <p class="mt-3 text-xs text-taupe">Not sure? Choose <b>Can't tell</b>: it keeps them apart, which is always safe.</p>
+    </div>`;
+    body.querySelectorAll("[data-answer]").forEach((b) => b.addEventListener("click", () => send("answer", b.dataset.answer)));
+    $("lab-undo").onclick = () => send("undo");
+  }
+
+  async function send(kind, answer) {
+    if (st.busy) return;
+    st.busy = true;
+    try {
+      const url = `${base()}/window/${encodeURIComponent(st.window)}/${kind}`;
+      const q = kind === "undo" ? await jsonPost(url, {}) : await jsonPost(url, { id: st.question.id, answer });
+      const info = await api(`${base()}/next-window`);
+      renderProgress(info.windows);
+      drawQuestion(info.windows, q);
+    } catch (e) { toast(e.message, "error"); }
+    st.busy = false;
+  }
+
   async function render() {
     setTabs();
+    if (st.mode === "guided") return renderGuided();
     if (st.mode === "lookalikes") return renderLookalikes();
     const data = await api(`/api/label/${encodeURIComponent(st.dataset)}/windows`);
     renderStats(data.stats);
@@ -259,15 +363,26 @@ const Labeling = (() => {
   }
 
   document.addEventListener("keydown", (event) => {
-    if ($("panel-label")?.classList.contains("hidden") || st.mode !== "windows" || !st.view) return;
+    if ($("panel-label")?.classList.contains("hidden")) return;
     if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
+    if (st.mode === "guided") {
+      const key = event.key.toLowerCase();
+      const answers = { y: "same", n: "different", u: "unsure", j: "unusable" };
+      if (key === "z") { event.preventDefault(); send("undo"); return; }
+      if (answers[key] && st.question && (key !== "j" || st.question.kind === "member")) {
+        event.preventDefault();
+        send("answer", answers[key]);
+      }
+      return;
+    }
+    if (st.mode !== "windows" || !st.view) return;
     const key = event.key.toLowerCase();
     const map = { m: "merge", o: "split", j: "junk", d: "done", escape: "clear" };
     if (key === "d" && st.view.status === "done") return;  // D only finishes; reopening is a deliberate click
     if (map[key]) { event.preventDefault(); act(map[key]); }
   });
 
-  function preset(dataset, window) { st.dataset = dataset; st.window = window || null; st.mode = "windows"; }
+  function preset(dataset, window) { st.dataset = dataset; st.window = window || null; st.mode = "guided"; }
 
   return { open, preset };
 })();

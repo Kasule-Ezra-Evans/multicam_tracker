@@ -122,3 +122,30 @@ def test_export_layout(toy, tmp_path):
     assert len(query) == 2                                       # green: one per camera; red (1 camera) is gallery only
     assert summary["splits"]["test"]["people"] == 2
     assert (out / "dataset.json").exists()
+
+
+def test_guided_questions_one_at_a_time(toy):
+    q = toy.next_question("train01")
+    assert not q["done"] and q["question"]["kind"] in ("member", "pair")
+    asked = 0
+    while not q["done"]:
+        kind = q["question"]["kind"]
+        toy.answer("train01", q["question"]["id"], "same" if kind == "member" else "different")
+        q = toy.next_question("train01")
+        asked += 1
+        assert asked < 50
+    assert toy.labels["windows"]["train01"]["status"] == "done"       # finished by itself
+    toy.undo("train01")                                               # undo reopens the window
+    assert not toy.next_question("train01")["done"]
+
+
+def test_guided_different_moves_the_piece_out(toy):
+    toy.window_view("train01")
+    group = person_of(toy, "r1")
+    q = toy.next_question("train01")
+    while q["question"]["kind"] != "member" or q["question"]["id"] not in ("m:r1", "m:r2"):
+        toy.answer("train01", q["question"]["id"], "same")
+        q = toy.next_question("train01")
+    piece = q["question"]["id"][2:]
+    toy.answer("train01", q["question"]["id"], "different")
+    assert person_of(toy, piece) != group or person_of(toy, "r1") != person_of(toy, "r2")
