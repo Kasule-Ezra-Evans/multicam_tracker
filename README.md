@@ -82,6 +82,32 @@ Tailwind, compiled to `web/static/tailwind.css`:
 
     npx tailwindcss@3.4.17 -c web/build/tailwind.config.js -i web/build/input.css -o web/static/tailwind.css --minify
 
+## Smooth, digestible playback
+
+Results and the live view use one **smooth player** (`web/static/player.js`):
+
+- **Real video, not snapshots.** The browser plays the original recording with
+  its own hardware decoder at full frame rate. The server sends only the
+  selected person's boxes, a few KB.
+- **Gliding boxes.** Boxes are interpolated between the analysed frames, eased,
+  and faded in and out, so they move continuously instead of jumping.
+- **A director, not instant switching.** Sightings become chapters. Each camera
+  stays on screen for at least 4 s. When the person is visible in 2-4 cameras
+  at once, those cameras sit side by side and slide in and out smoothly. Brief
+  glimpses don't interrupt. Dead time between cameras is skipped with a short
+  chapter card ("Camera 1 → Camera 3 · off camera 12 s"), which also hides
+  video seeking. A still picture of the right moment shows until the video has
+  drawn its frame.
+- **Queued live view.** During an analysis only finished chapters are played,
+  in order at a steady 1×, a little behind the analysis. It waits calmly
+  ("Waiting for the next sighting") instead of blinking. The analysis writes
+  only the selected people's boxes (`live_boxes.csv`) instead of preview
+  pictures.
+- **Visual summary.** An animated Journey strip shows the person's picture at
+  each camera, joined by moving connectors with the time off camera. Timeline
+  bars grow in, and a playhead follows the video. Motion is switched off for
+  users who ask their system for reduced motion.
+
 ## Selecting people in crowds
 
 A click is checked on the **exact frame on screen** with a dedicated

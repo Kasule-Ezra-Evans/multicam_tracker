@@ -53,7 +53,7 @@ const Investigation = (() => {
   async function open(runId) {
     st.run = runId; st.gid = null; st.offset = 0;
     history.replaceState(null, "", `#investigate/${encodeURIComponent(runId)}`);
-    if (st.player) st.player.stop();
+    if (st.player) st.player.destroy();
     showTab("investigate");
     const root = $("tab-investigate");
     root.innerHTML = `
@@ -184,7 +184,7 @@ const Investigation = (() => {
     if (st.gid !== gid) st.showAllTracks = false;
     st.gid = gid;
     history.replaceState(null, "", `#investigate/${encodeURIComponent(st.run)}/${gid}`);
-    if (st.player) st.player.stop();
+    if (st.player) st.player.destroy();
     const box = $("inv-case");
     box.classList.remove("hidden");
     $("inv-browser").classList.add("hidden");
@@ -228,25 +228,21 @@ const Investigation = (() => {
         <div class="stat"><p class="stat-label">Cameras</p><p class="stat-value">${Object.keys(c.dwell_seconds).length} of ${nCams}</p></div>
       </div>
 
+      <div class="card mt-5">
+        <div class="flex flex-wrap items-baseline gap-3"><h3 class="font-display text-lg">Journey</h3>
+          <span class="text-xs text-taupe">Click a stop to watch it</span></div>
+        <div id="case-route" class="mt-3 flex items-stretch overflow-x-auto pb-2"></div>
+      </div>
+
       <div class="mt-5 flex flex-wrap items-start gap-5">
         <section class="flex min-w-0 flex-col gap-5" style="flex:999 1 560px" aria-label="Follow player">
-          <div class="card p-3.5">
-            <div id="follow-panes" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px"></div>
-            <div class="mt-3.5 flex flex-wrap items-center gap-2.5">
-              <button id="follow-play" class="btn-primary" title="Play / pause (space bar)">▶ Play</button>
-              <button id="follow-prev" class="btn-ghost text-xs">Previous sighting</button>
-              <button id="follow-next" class="btn-ghost text-xs">Next sighting</button>
-              <label class="ml-1 flex items-center gap-2 text-xs text-taupe">Speed <select id="follow-speed" class="input" style="width:5rem;min-height:36px"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select></label>
-              <span id="follow-label" class="ml-auto text-xs text-taupe"></span>
-            </div>
-          </div>
+          <div class="card p-3.5" id="smooth-player"></div>
           <div class="card">
             <div class="flex flex-wrap items-baseline gap-3">
               <h3 class="font-display text-lg">When and where</h3>
               <span class="text-xs text-taupe">Click a bar to watch that moment · striped = needs a check</span>
             </div>
             <div class="mt-3 overflow-auto" id="case-timeline"></div>
-            <div class="mt-3 flex flex-wrap items-center gap-2 text-sm" id="case-route"></div>
           </div>
         </section>
 
@@ -297,12 +293,14 @@ const Investigation = (() => {
     renderExports(c.exports);
     $("case-export").onclick = () => startExport(gid);
     $("case-hash").onclick = startHash;
-    st.player = new FollowPlayer(c, gid);
-    st.player.init();
+    if (st.player) st.player.destroy();
+    st.player = new SmoothPlayer($("smooth-player"), { run: st.run, gid, cameras: c.cameras,
+      onTime: (t) => movePlayhead(t) });
+    api(`/api/runs/${encodeURIComponent(st.run)}/case/${gid}/boxes`).then((rows) => st.player && st.player.addBoxes(rows));
     window.dispatchEvent(new CustomEvent("investigation:case", { detail: { run: st.run, gid, case: c } }));
   }
   function closeCase() {
-    if (st.player) st.player.stop();
+    if (st.player) st.player.destroy();
     st.gid = null;
     history.replaceState(null, "", `#investigate/${encodeURIComponent(st.run)}`);
     $("inv-case").classList.add("hidden");
@@ -324,16 +322,53 @@ const Investigation = (() => {
       c.segments.filter((s) => s.camera === cid).forEach((s, i) => {
         const x = X + ((s.start - start) / span) * W, w = Math.max(3, ((s.end - s.start) / span) * W);
         const unsure = s.tracks.some((k) => uncertainTracks.has(k));
-        svg += `<rect class="seg" data-t="${s.start}" x="${x.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${LH - 8}" rx="3" fill="${unsure ? "url(#hatch)" : "#A3704C"}" style="cursor:pointer"><title>${esc(camName(cid))}: ${esc(clock(cam(cid), s.start))} – ${esc(clock(cam(cid), s.end))}${unsure ? " (uncertain match)" : ""}</title></rect>`;
+        svg += `<rect class="seg tl-bar" style="animation-delay:${(row * 60)}ms" data-t="${s.start}" x="${x.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${LH - 8}" rx="3" fill="${unsure ? "url(#hatch)" : "#A3704C"}" style="cursor:pointer"><title>${esc(camName(cid))}: ${esc(clock(cam(cid), s.start))} – ${esc(clock(cam(cid), s.end))}${unsure ? " (uncertain match)" : ""}</title></rect>`;
       });
     });
+    svg += `<line id="tl-head" x1="${X}" x2="${X}" y1="0" y2="${lanes.length * LH}" stroke="#2D1E17" stroke-width="2" opacity="0"/>`;
+    st.tl = { start, span, X, W };
     const y = lanes.length * LH + 22, ref = cam(c.route[0].camera);
     svg += `<text x="${X}" y="${y}" fill="#777">${esc(clock(ref, start))}</text><text x="${X + W}" y="${y}" text-anchor="end" fill="#777">${esc(clock(ref, start + span))}</text>
       <text x="${X + W / 2}" y="${y}" text-anchor="middle" fill="#999">hatched = uncertain match</text></svg>`;
     $("case-timeline").innerHTML = svg;
-    $("case-timeline").querySelectorAll(".seg").forEach((r) => r.addEventListener("click", () => st.player && st.player.seek(Number(r.dataset.t))));
+    $("case-timeline").querySelectorAll(".seg").forEach((r) => r.addEventListener("click", () => st.player && st.player.seek(Number(r.dataset.t), true)));
+  }
+  function movePlayhead(t) {
+    const line = $("tl-head");
+    if (!line || !st.tl) return;
+    const x = st.tl.X + Math.max(0, Math.min(1, (t - st.tl.start) / st.tl.span)) * st.tl.W;
+    line.setAttribute("x1", x); line.setAttribute("x2", x); line.setAttribute("opacity", "0.7");
+    document.querySelectorAll("#case-route [data-stop]").forEach((el) => {
+      const on = t >= Number(el.dataset.from) - 1.3 && t <= Number(el.dataset.to) + 1.3;
+      el.classList.toggle("is-current", on);
+    });
   }
   function renderRoute(c) {
+    // Journey: the person's picture at each camera, joined by animated connectors.
+    const best = c.best_per_camera || {};
+    const longest = Math.max(1, ...c.route.map((r) => r.end - r.start));
+    $("case-route").innerHTML = c.route.map((r, i) => {
+      const gap = i ? r.start - c.route[i - 1].end : null;
+      const pic = best[r.camera]?.thumb;
+      const stop = `<button class="journey-stop anim-pop" style="animation-delay:${i * 90}ms" data-stop data-seek="${r.start}" data-from="${r.start}" data-to="${r.end}">
+          ${pic ? `<img src="${pic}" alt="" loading="lazy">` : `<span class="journey-blank"></span>`}
+          <span class="journey-cam">${esc(camName(r.camera))}</span>
+          <span class="journey-time">${esc(clock(cam(r.camera), r.start))}</span>
+          <span class="journey-bar"><span style="width:${Math.max(6, (100 * (r.end - r.start)) / longest)}%"></span></span>
+          <span class="journey-dwell">${duration(r.end - r.start)}</span>
+        </button>`;
+      const link = i ? `<span class="journey-link anim-pop" style="animation-delay:${i * 90 - 45}ms">
+          <svg width="72" height="20" viewBox="0 0 72 20" aria-hidden="true"><line class="journey-line" x1="2" y1="10" x2="62" y2="10" stroke="#A3704C" stroke-width="2"/><path d="M60 5l8 5-8 5" fill="none" stroke="#A3704C" stroke-width="2"/></svg>
+          <span>${gap > 1.5 ? humanGap(gap) : "together"}</span></span>` : "";
+      return link + stop;
+    }).join("");
+    $("case-route").querySelectorAll("[data-seek]").forEach((b) => b.addEventListener("click", () => {
+      st.player && st.player.seek(Number(b.dataset.seek), true);
+      $("smooth-player").scrollIntoView({ behavior: "smooth", block: "center" });
+    }));
+  }
+  const humanGap = (sec) => (sec >= 90 ? `${Math.round(sec / 60)} min off camera` : `${Math.round(sec)} s off camera`);
+  function renderRouteOld(c) {
     $("case-route").innerHTML = c.route.map((r, i) => `${i ? '<span class="text-taupe">→</span>' : ""}
       <button class="rounded-xl border border-line bg-cream px-3 py-1.5 text-left text-xs hover:border-line-strong" data-seek="${r.start}"><span class="font-semibold">${esc(camName(r.camera))}</span><br>
       <span class="text-taupe">${esc(clock(cam(r.camera), r.start))} · ${duration(r.end - r.start)}</span></button>`).join(" ");
@@ -375,8 +410,8 @@ const Investigation = (() => {
     $("case-tracks").querySelectorAll("[data-similar]").forEach((b) => b.addEventListener("click", () =>
       showSimilar($("case-similar"), { track_key: b.dataset.similar }, c.global_id)));
     $("case-tracks").querySelectorAll("[data-seek]").forEach((b) => b.addEventListener("click", () => {
-      st.player && st.player.seek(Number(b.dataset.seek));
-      $("follow-panes").scrollIntoView({ behavior: "smooth", block: "center" });
+      st.player && st.player.seek(Number(b.dataset.seek), true);
+      $("smooth-player").scrollIntoView({ behavior: "smooth", block: "center" });
     }));
   }
   function renderCompanions(c) {
@@ -450,123 +485,6 @@ const Investigation = (() => {
     label.textContent = done.status === "done" ? "Done — fingerprints are in the case report." : "Failed: " + done.error;
   }
 
-  /* ---------------- follow-this-person player ---------------- */
-  class FollowPlayer {
-    constructor(c, gid) { this.c = c; this.gid = gid; this.t = 0; this.playing = false; this.timer = null; this.panes = {}; this.fps = 5; }
-    async init() {
-      const rows = await api(`/api/runs/${encodeURIComponent(st.run)}/case/${this.gid}/boxes`);
-      this.samples = {};
-      rows.forEach(([camera, t, x1, y1, x2, y2]) => (this.samples[camera] = this.samples[camera] || []).push([t, x1, y1, x2, y2]));
-      const PAD = 1.5;
-      const parts = this.c.segments.map((s) => [Math.max(0, s.start - PAD), s.end + PAD, s.camera]).sort((a, b) => a[0] - b[0]);
-      this.scenes = [];
-      parts.forEach(([a, b, camId]) => {
-        const last = this.scenes[this.scenes.length - 1];
-        if (last && a <= last.end) { last.end = Math.max(last.end, b); last.parts.push([a, b, camId]); }
-        else this.scenes.push({ start: a, end: b, parts: [[a, b, camId]] });
-      });
-      if (!this.scenes.length) { $("follow-label").textContent = "Nothing to show."; return; }
-      this.t = this.scenes[0].start;
-      $("follow-play").onclick = () => (this.playing ? this.pause() : this.play());
-      $("follow-prev").onclick = () => this.jump(-1);
-      $("follow-next").onclick = () => this.jump(1);
-      this.render();
-    }
-    sceneIndex(t) { const i = this.scenes.findIndex((s) => t <= s.end); return i < 0 ? this.scenes.length - 1 : i; }
-    visible(t) {
-      const s = this.scenes[this.sceneIndex(t)];
-      return [...new Set(s.parts.filter(([a, b]) => t >= a && t <= b).map((p) => p[2]))].slice(0, 4);
-    }
-    box(camId, t) {
-      const rows = this.samples[camId] || [];
-      let lo = 0, hi = rows.length;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (rows[mid][0] < t) lo = mid + 1; else hi = mid; }
-      const a = rows[lo - 1], b = rows[lo];
-      if (a && b && b[0] - a[0] <= 1.0) { const w = (t - a[0]) / (b[0] - a[0] || 1); return [1, 2, 3, 4].map((k) => a[k] + (b[k] - a[k]) * w); }
-      const near = [a, b].filter(Boolean).sort((p, q) => Math.abs(p[0] - t) - Math.abs(q[0] - t))[0];
-      return near && Math.abs(near[0] - t) <= 0.5 ? near.slice(1) : null;
-    }
-    pane(camId) {
-      if (!this.panes[camId]) {
-        const div = document.createElement("div");
-        div.style.position = "relative";
-        div.innerHTML = `<img alt="" style="width:100%;display:block;border-radius:6px;background:#000">
-          <canvas style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"></canvas>
-          <p class="text-xs" style="position:absolute;left:6px;top:4px;background:rgba(0,0,0,.6);color:#fff;padding:1px 6px;border-radius:4px"></p>`;
-        const img = div.querySelector("img");
-        img.onload = () => { this.drawBox(camId); this.panes[camId].busy = false; if (this.panes[camId].next) this.request(camId); };
-        img.onerror = () => { this.panes[camId].busy = false; };
-        this.panes[camId] = { div, img, canvas: div.querySelector("canvas"), label: div.querySelector("p"), busy: false, next: null, shown: null };
-      }
-      return this.panes[camId];
-    }
-    request(camId) {
-      const p = this.panes[camId];
-      if (p.busy || p.next == null) return;
-      const t = p.next; p.next = null; p.busy = true; p.shown = t;
-      const local = Math.max(0, t - Number(cam(camId).offset || 0));
-      p.img.src = `/api/runs/${encodeURIComponent(st.run)}/frame/${encodeURIComponent(camId)}?t=${local.toFixed(3)}&w=640`;
-      p.label.textContent = `${camName(camId)} · ${clock(cam(camId), t, true)}`;
-    }
-    drawBox(camId) {
-      const p = this.panes[camId], ctx = p.canvas.getContext("2d");
-      p.canvas.width = p.img.naturalWidth; p.canvas.height = p.img.naturalHeight;
-      ctx.clearRect(0, 0, p.canvas.width, p.canvas.height);
-      const b = this.box(camId, p.shown);
-      if (!b) return;
-      const scale = p.img.naturalWidth / (Number(cam(camId).width) || p.img.naturalWidth);
-      ctx.strokeStyle = "#D39A6A"; ctx.lineWidth = 3;
-      ctx.strokeRect(b[0] * scale, b[1] * scale, (b[2] - b[0]) * scale, (b[3] - b[1]) * scale);
-      ctx.fillStyle = "#D39A6A"; ctx.font = "bold 16px sans-serif";
-      ctx.fillText(`#${this.gid}`, b[0] * scale, Math.max(16, b[1] * scale - 5));
-    }
-    render() {
-      const cams = this.visible(this.t);
-      const holder = $("follow-panes");
-      if (!holder) return this.stop();
-      const keep = new Set(cams);
-      [...holder.children].forEach((child) => { if (!keep.has(child.dataset.cam)) child.remove(); });
-      cams.forEach((camId) => {
-        const p = this.pane(camId);
-        if (!p.div.isConnected) { p.div.dataset.cam = camId; holder.appendChild(p.div); }
-        p.next = this.t;
-        this.request(camId);
-      });
-      const si = this.sceneIndex(this.t);
-      $("follow-label").textContent = `Sighting ${si + 1} of ${this.scenes.length} · ${cams.map(camName).join(" + ")}`;
-    }
-    play() {
-      this.playing = true; $("follow-play").textContent = "❚❚ Pause"; $("follow-play").className = "btn-ghost";
-      const step = () => {
-        if (!this.playing) return;
-        let next = this.t + 1 / this.fps;
-        const scene = this.scenes[this.sceneIndex(this.t)];
-        if (next > scene.end) {
-          const i = this.scenes.indexOf(scene) + 1;
-          if (i >= this.scenes.length) { this.pause(); return; }
-          next = this.scenes[i].start;
-        }
-        this.t = next;
-        this.render();
-        const speed = Number($("follow-speed")?.value || 1);
-        this.timer = setTimeout(step, 1000 / (this.fps * speed));
-      };
-      step();
-    }
-    pause() { this.playing = false; clearTimeout(this.timer); const b = $("follow-play"); if (b) { b.textContent = "▶ Play"; b.className = "btn-primary"; } }
-    stop() { this.pause(); }
-    seek(t) {
-      const i = this.scenes.findIndex((s) => t >= s.start - 0.01 && t <= s.end + 0.01);
-      this.t = i >= 0 ? Math.max(t, this.scenes[i].start) : (this.scenes.find((s) => s.start >= t) || this.scenes[this.scenes.length - 1]).start;
-      this.render();
-    }
-    jump(direction) {
-      const i = Math.min(this.scenes.length - 1, Math.max(0, this.sceneIndex(this.t) + direction));
-      this.t = this.scenes[i].start;
-      this.render();
-    }
-  }
-
   /* ---------------- live run view (focused on the selection, no blinking) ---------------- */
   const HOLD_SECONDS = 4;  // keep a camera on screen this long after the person leaves it
   const liveState = { run: null, since: 0, sightings: new Map(), timer: null, versions: {}, shownAt: {}, urls: {} };
@@ -592,7 +510,9 @@ const Investigation = (() => {
     if (liveState.run !== runId) {
       clearTimeout(liveState.timer);
       Object.values(liveState.urls).forEach((u) => URL.revokeObjectURL(u));
-      Object.assign(liveState, { run: runId, since: 0, sightings: new Map(), versions: {}, shownAt: {}, urls: {} });
+      if (liveState.player) liveState.player.destroy();
+      Object.assign(liveState, { run: runId, since: 0, sightings: new Map(), versions: {}, shownAt: {}, urls: {},
+                                 player: null, boxOffset: 0, autostarted: false });
       box.innerHTML = `
         <div class="card mt-4">
           <div class="flex flex-wrap items-center gap-3">
@@ -603,9 +523,9 @@ const Investigation = (() => {
           <div id="live-progress" class="mt-3" style="${GRID(170)}"></div>
         </div>
         <div class="card mt-4">
-          <p class="text-sm font-semibold">Following your selection</p>
-          <p id="live-focus-note" class="text-xs text-taupe"></p>
-          <div id="live-focus" class="mt-2" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px"></div>
+          <div class="flex flex-wrap items-baseline gap-3"><p class="font-display text-lg">Following your selection</p>
+            <p id="live-focus-note" class="text-xs text-taupe"></p></div>
+          <div id="live-player" class="mt-3"></div>
           <p class="mt-3 text-xs font-semibold">Sightings so far</p>
           <div id="live-targets" class="mt-1 flex gap-2" style="overflow-x:auto;padding-bottom:4px"></div>
         </div>
@@ -674,27 +594,24 @@ const Investigation = (() => {
       row.querySelector(".pct").textContent = pct.toFixed(0) + "%";
     });
 
-    // Focus panes: cameras where the selection is visible now (held a few seconds).
-    const pictures = d.pictures || {};
-    const now = Date.now() / 1000;
-    Object.keys(lv.target_cameras || {}).forEach((cid) => { liveState.shownAt[cid] = now; });
-    const focus = $("live-focus");
-    const keep = Object.keys(liveState.shownAt).filter((cid) => now - liveState.shownAt[cid] <= HOLD_SECONDS && pictures[cid]);
-    [...focus.children].forEach((child) => { if (!keep.includes(child.dataset.cam)) child.remove(); });
-    keep.forEach((cid) => {
-      const seen = (lv.target_last_seen || {})[cid];
-      const img = focusPane(focus, cid, `${cams[cid]?.name || cid}${seen != null ? " · " + clock(camOf(cid), seen) : ""}`);
-      swapPicture(img, runId, cid, pictures[cid]);
-    });
+    // Smooth queued player: plays finished chapters of the selected people at a steady pace.
     const hasTargets = (d.targets || []).length > 0;
-    if (!hasTargets) {
-      $("live-focus-note").textContent = "Nobody was selected before this analysis. Select people in step 2 to follow them live; the overview below shows the cameras.";
-    } else if (!keep.length) {
-      const last = Object.entries(lv.target_last_seen || {}).sort((a, b) => b[1] - a[1])[0];
-      $("live-focus-note").textContent = last ? `Not in view right now. Last seen in ${cams[last[0]]?.name || last[0]} at ${clock(camOf(last[0]), last[1])}.`
-        : "Not seen yet — the selected person appears here as soon as the analysis finds them.";
+    if (hasTargets) {
+      try {
+        const lb = await api(`/api/runs/${encodeURIComponent(runId)}/live-boxes?offset=${liveState.boxOffset}`);
+        if (!liveState.player) {
+          liveState.player = new SmoothPlayer($("live-player"), { run: runId, gid: d.targets[0].global_id, cameras: lb.cameras, live: true });
+        }
+        liveState.boxOffset = lb.offset;
+        if (lb.rows.length) liveState.player.addBoxes(lb.rows);
+        liveState.player.setWatermarks(lb.watermarks);
+        const ready = liveState.player.readyChapters().length, total = liveState.player.chapters.length;
+        if (!liveState.autostarted && ready) { liveState.autostarted = true; liveState.player.play(); }
+        $("live-focus-note").textContent = !total ? "Not seen yet: chapters appear here once the analysis has finished them."
+          : `${ready} of ${total} chapter${total === 1 ? "" : "s"} ready · played smoothly from the recordings, a little behind the analysis`;
+      } catch (e) { /* next tick */ }
     } else {
-      $("live-focus-note").textContent = "Only your selection is boxed.";
+      $("live-focus-note").textContent = "Nobody was selected before this analysis. Select people in step 2 to follow them here.";
     }
 
     // Sightings strip: append new ones only.

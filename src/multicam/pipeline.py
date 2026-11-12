@@ -633,6 +633,7 @@ class Pipeline:
             group = groups[index] if index < len(groups) else None
             colors = (job.get("colors") or [])[index] if index < len(job.get("colors") or []) else ("", "")
             self._log_identity(track, result, track["last_time"], colors=colors)
+            self._release_live_history(track)
             self._save_thumb(track, group)
             self.logger.log_embedding(track["track_key"], track["camera"], "person",
                                       track["last_time"], result["global_id"], None, embedding)
@@ -658,12 +659,21 @@ class Pipeline:
         track["plate_unreadable"] = not plate["confident"]
         self._log_identity(track, result, job["now"], plate_text=plate["corrected_text"],
                            colors=job.get("colors") or ("", ""))
+        self._release_live_history(track)
         self._log_plate(track, plate)
         self._save_thumb(track, job.get("crops"))
         self.logger.log_embedding(track["track_key"], track["camera"], track["class_name"],
                                   track["last_time"], result["global_id"], plate_text, embedding)
         if track["ended"]:
             self.car_gallery.set_active(result["global_id"], track["camera"], False)
+
+    def _release_live_history(self, track):
+        """Once a track's ID is decided: stream its earlier boxes if it is a selected person."""
+        history = track.pop("hist", None)
+        if track["global_id"] in self.target_gids:
+            track["emit_live"] = True
+            for t, box in history or []:
+                self.logger.log_livebox((track["global_id"], track["camera"], t, *box))
 
     def _log_identity(self, track, result, now, plate_text="", colors=("", "")):
         """Write one identities.csv row."""
@@ -899,6 +909,14 @@ class Pipeline:
                     track["last_frame"] = item["frame_index"]
                     track["last_seen_step"] = camera_step
                     track["box"] = det["box"]
+                    if self.target_gids:
+                        # Boxes of the selected people for the smooth live player:
+                        # streamed once their ID is known, kept until then.
+                        box = [round(v, 1) for v in det["box"]]
+                        if track.get("emit_live"):
+                            self.logger.log_livebox((track["global_id"], camera_id, round(now, 3), *box))
+                        elif not track["finalized"]:
+                            track.setdefault("hist", []).append((round(now, 3), box))
                     if self._needs_crops(track):
                         crop = crop_box(frame, det["box"], copy=False)
                         if crop_preprocess:
@@ -1040,11 +1058,12 @@ class Pipeline:
         wall = time.perf_counter()
         if mine:
             self._target_seen[camera_id] = (wall, now)
-        interval = 0.5 if mine else 15.0
+        mine = []  # boxes now come from live_boxes.csv (smooth player); overview stays plain
+        interval = 15.0
         if wall - last_preview.get(camera_id, -1e9) < interval:
             return
         last_preview[camera_id] = wall
-        width = 640 if mine else 320
+        width = 320
         scale = width / frame.shape[1]
         small = cv2.resize(frame, (width, int(frame.shape[0] * scale)), interpolation=cv2.INTER_AREA)
         for det in mine:

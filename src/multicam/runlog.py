@@ -181,6 +181,7 @@ class RunLogger:
         self._async = bool(async_io)
         self._emb_bin = None
         self._emb_idx = None
+        self._live_boxes = None
         self._closed = False
         self._error = None
         if self._async:
@@ -213,6 +214,11 @@ class RunLogger:
                 row = dict(row)
                 row["embedding"] = ";".join(f"{v:.6f}" for v in row["embedding"].tolist())
             self._buffers[kind].add(row)
+        elif kind == "livebox":
+            if self._live_boxes is None:
+                self._live_boxes = open(self.run_dir / "live_boxes.csv", "a", encoding="utf-8")
+            self._live_boxes.write(",".join(str(v) for v in op[1]) + "\n")
+            self._live_boxes.flush()
         elif kind == "image":
             _, path, image = op
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -283,6 +289,10 @@ class RunLogger:
             "embedding": np.asarray(embedding, dtype=np.float32) if embedding is not None else "",
         }))
 
+    def log_livebox(self, row):
+        """One box of a selected person: (global_id, camera, t, x1, y1, x2, y2)."""
+        return self._submit(("livebox", row))
+
     def save_image(self, path, image):
         """Write a JPEG/PNG on the writer thread."""
         return self._submit(("image", path, image))
@@ -305,7 +315,7 @@ class RunLogger:
             self._thread.join()
         for buffer in self._buffers.values():
             buffer.close()
-        for handle in (self._emb_bin, self._emb_idx):
+        for handle in (self._emb_bin, self._emb_idx, self._live_boxes):
             if handle is not None:
                 handle.close()
 

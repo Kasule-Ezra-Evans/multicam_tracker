@@ -115,6 +115,44 @@ def register(app, runs_dir, jobs):
                 "target_sightings": sightings, "targets": targets, "cameras": cameras,
                 "pictures": pictures}
 
+    @app.get("/api/runs/{run_id}/live-boxes")
+    def live_boxes(run_id: str, offset: int = 0):
+        """New boxes of the selected people since ``offset`` (bytes), plus how far
+        each camera has been analysed (global seconds) so finished chapters can play."""
+        run_dir = run_dir_of(run_id)
+        rows, new_offset = [], offset
+        path = run_dir / "live_boxes.csv"
+        if path.exists():
+            with open(path, "rb") as handle:
+                handle.seek(max(0, offset))
+                data = handle.read()
+            complete = data[:data.rfind(b"\n") + 1] if b"\n" in data else b""
+            new_offset = offset + len(complete)
+            for line in complete.decode("utf-8").splitlines():
+                parts = line.split(",")
+                if len(parts) == 7:
+                    rows.append([parts[1], float(parts[2]), *[float(v) for v in parts[3:]]] + [int(parts[0])])
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8")) \
+            if (run_dir / "manifest.json").exists() else {}
+        cameras = {v["camera_id"]: {"name": v.get("name"), "offset": v.get("start_offset_seconds", 0.0),
+                                    "recording_start": v.get("recording_start"), "width": v.get("width"),
+                                    "height": v.get("height"), "fps": v.get("fps")}
+                   for v in manifest.get("videos", [])}
+        progress = {}
+        if (run_dir / "progress.json").exists():
+            try:
+                progress = json.loads((run_dir / "progress.json").read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                progress = {}
+        job = jobs.get(run_id) or {}
+        finished = job.get("status") in ("done", "cancelled", "error") or (run_dir / "summary.json").exists()
+        marks = {cam: (1e9 if finished else float(t) + float(cameras.get(cam, {}).get("offset") or 0))
+                 for cam, t in (progress.get("watermark_seconds") or {}).items()}
+        if finished:
+            marks = {cam: 1e9 for cam in cameras}
+        return {"rows": rows, "offset": new_offset, "watermarks": marks, "cameras": cameras,
+                "status": job.get("status"), "finished": finished}
+
     @app.get("/api/runs/{run_id}/live-frame/{name}")
     def live_frame(run_id: str, name: str):
         """A live picture: '<camera>' (selection visible) or '<camera>_overview'."""

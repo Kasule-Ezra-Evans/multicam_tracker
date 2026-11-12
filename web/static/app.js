@@ -839,7 +839,8 @@ document.addEventListener("keydown", (event) => {
   if (event.code !== "Space" || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
   const visible = (id) => { const el = $(id); return el && el.offsetParent !== null; };
   let button = null;
-  if (visible("follow-play")) button = $("follow-play");
+  const smooth = [...document.querySelectorAll("[data-player-toggle]")].find((el) => el.offsetParent !== null);
+  if (smooth) button = smooth;
   else if (visible("rp-play")) button = $("rp-play");
   else if (visible("sel-play")) button = $("sel-play");
   if (button) { event.preventDefault(); button.click(); }

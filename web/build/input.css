@@ -74,6 +74,18 @@
   /* timeline lanes */
   .lane-track { @apply relative h-4 flex-1 rounded-md bg-sand; }
 
+  /* journey: pictures at each stop, animated connectors */
+  .journey-stop { @apply flex w-32 shrink-0 flex-col items-center gap-1 rounded-2xl border border-line bg-cream p-2.5 text-center
+                  transition-all duration-300 hover:-translate-y-0.5 hover:border-line-strong hover:shadow-soft; }
+  .journey-stop.is-current { @apply border-caramel bg-white shadow-soft; }
+  .journey-stop img, .journey-blank { @apply h-24 w-16 rounded-lg bg-sand object-contain; }
+  .journey-cam { @apply text-xs font-semibold text-espresso; }
+  .journey-time { @apply font-mono text-xs text-taupe; }
+  .journey-bar { @apply mt-1 block h-1.5 w-full overflow-hidden rounded-full bg-sand; }
+  .journey-bar > span { @apply block h-full rounded-full bg-caramel; }
+  .journey-dwell { @apply text-[11px] text-taupe; }
+  .journey-link { @apply flex shrink-0 flex-col items-center justify-center gap-1 px-1 text-[11px] text-taupe; }
+
   /* Hover tooltip: put class="tip" and data-tip="explanation" on any element. */
   .tip { @apply relative; }
   .tip:hover::after {
@@ -88,3 +100,12 @@
     @apply absolute left-1/2 bottom-full z-50 mb-1 -translate-x-1/2 border-4 border-transparent border-t-espresso;
   }
 }
+
+/* gentle motion (switched off for people who ask their system for reduced motion) */
+@keyframes pop-in { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes dash { to { stroke-dashoffset: -22; } }
+@keyframes grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.anim-pop { animation: pop-in .5s cubic-bezier(.2,.7,.2,1) both; }
+.journey-line { stroke-dasharray: 6 5; animation: dash 1.4s linear infinite; }
+.tl-bar { transform-box: fill-box; transform-origin: left center; animation: grow-x .7s cubic-bezier(.2,.7,.2,1) both; }
+@media (prefers-reduced-motion: reduce) { .anim-pop, .journey-line, .tl-bar { animation: none; } }
