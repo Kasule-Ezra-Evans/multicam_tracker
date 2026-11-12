@@ -6,7 +6,7 @@ Examples:
   python manage_models.py download --all
   python manage_models.py download --model osnet_x0_25
   python manage_models.py add --type detector --name my_yolo --weights best.onnx
-  python manage_models.py add --type reid --domain vehicle --name my_reid --arch osnet_x0_5 --weights m.onnx --trained-on veri776
+  python manage_models.py add --type reid --name my_reid --arch osnet_ain_x1_0 --weights m.onnx --trained-on my_cameras
   python manage_models.py verify
 """
 
@@ -87,11 +87,11 @@ def main():
 
     add = sub.add_parser("add", help="register a user-supplied weight file")
     add.add_argument("--type", required=True,
-                     choices=["detector", "tracker", "reid", "plate_detector", "ocr"])
+                     choices=["detector", "tracker", "reid"])
     add.add_argument("--name", required=True)
     add.add_argument("--weights", required=True)
     add.add_argument("--arch")
-    add.add_argument("--domain", default="person", choices=["person", "vehicle"])
+    add.add_argument("--domain", default="person", choices=["person"])
     add.add_argument("--trained-on", dest="trained_on")
     add.add_argument("--engine")
     add.add_argument("--backend")

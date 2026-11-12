@@ -19,11 +19,11 @@ def test_rect_shape_for_16_9():
 
 def test_vectorized_gallery_matches_reference():
     rng = np.random.RandomState(0)
-    gallery = Gallery(0.6, 0.05, 3, 1800)
+    gallery = Gallery(0.6, 0.6)
     for _ in range(6):
         identity = gallery.seed(None, now=0.0)
         for _ in range(3):
-            identity.add_embedding(l2_normalize(rng.randn(16)), 3)
+            identity.add_anchor(l2_normalize(rng.randn(16)))
     query = l2_normalize(rng.randn(16))
     reference = sorted((ident.distance_to(query), gid) for gid, ident in gallery.identities.items())
     scored = gallery.candidates(query, "camA")
@@ -54,8 +54,7 @@ def test_motion_gate_quiet_vs_moving():
 def test_auto_model_names_resolve():
     registry = load_registry()
     assert resolve_model_name(registry, "auto", "tracker") == "bytetrack"
-    assert resolve_model_name(registry, "auto", "plate_detector") not in (None, "auto")
-    assert resolve_model_name(registry, "paddleocr", "ocr") == "paddleocr"
+    assert resolve_model_name(registry, "auto", "detector") not in (None, "auto")
 
 
 def test_device_and_worker_budget():
@@ -123,23 +122,15 @@ def test_ground_truth_from_reference_run_scores_itself_perfectly(tmp_path, monke
     import sys
     from pathlib import Path
     import multicam.groundtruth as gt
-    from multicam.selftest import generate_videos, ColorStubDetector, StubPlateDetector, StubOCR, \
-        _marker_resolver
+    from multicam.selftest import generate_videos, stub_config, stub_components
     from multicam.pipeline import Pipeline
-    from multicam.trackers import ByteTrack
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import evaluate as evaluate_module
 
     monkeypatch.setattr(gt, "GT_ROOT", tmp_path / "gt")
     cameras = generate_videos(tmp_path / "videos")
-    config = {"mode": "benchmark", "threads": 1, "process_fps": 10, "warmup_frames": 2,
-              "classes": [0, 2], "track_buffer_seconds": 1.0, "min_track_frames": 3,
-              "match_threshold": 0.4, "vehicle_match_threshold": 0.3, "crop_selection": "sharpness_size",
-              "plate_conf_threshold": 0.5, "preprocessing": {"scope": "crop"}, "motion_gate": False,
-              "decode_strategy": "frames"}
-    components = {"detector": ColorStubDetector(), "tracker_factory": lambda: ByteTrack(track_buffer=10),
-                  "person_reid": StubReID(dim=32), "vehicle_reid": StubReID(dim=32),
-                  "plate_detector": StubPlateDetector(), "ocr": StubOCR(resolver=_marker_resolver)}
+    config = stub_config(motion_gate=False, decode_strategy="frames")
+    components = stub_components()
     run_dir = tmp_path / "run"
     Pipeline(config, cameras, run_dir=run_dir, components=components).run()
     info = gt.build(run_dir, "self", {}, 0.0, 1000.0)
@@ -152,24 +143,16 @@ def test_ground_truth_from_reference_run_scores_itself_perfectly(tmp_path, monke
 
 def test_investigation_index_case_review_and_clip(tmp_path):
     """Index a finished run, then: people, case, similar, review, clip export, clock times."""
-    from multicam.selftest import generate_videos, ColorStubDetector, StubPlateDetector, StubOCR, \
-        _marker_resolver
+    from multicam.selftest import generate_videos, stub_config, stub_components
     from multicam.pipeline import Pipeline
-    from multicam.trackers import ByteTrack
     from multicam.runindex import get_index
     from multicam.export import export_person_clip, clock_text
     from multicam.appearance import clothing_colors
 
     cameras = generate_videos(tmp_path / "videos")
     cameras[0]["recording_start"] = "2026-11-10T09:00:00"
-    config = {"mode": "benchmark", "threads": 1, "process_fps": 10, "warmup_frames": 2,
-              "classes": [0, 2], "track_buffer_seconds": 1.0, "min_track_frames": 3,
-              "match_threshold": 0.4, "vehicle_match_threshold": 0.3, "crop_selection": "sharpness_size",
-              "plate_conf_threshold": 0.5, "preprocessing": {"scope": "crop"}, "motion_gate": False,
-              "decode_strategy": "frames"}
-    components = {"detector": ColorStubDetector(), "tracker_factory": lambda: ByteTrack(track_buffer=10),
-                  "person_reid": StubReID(dim=32), "vehicle_reid": StubReID(dim=32),
-                  "plate_detector": StubPlateDetector(), "ocr": StubOCR(resolver=_marker_resolver)}
+    config = stub_config(motion_gate=False, decode_strategy="frames")
+    components = stub_components()
     run_dir = tmp_path / "run"
     Pipeline(config, cameras, run_dir=run_dir, components=components).run()
     assert (run_dir / "index.sqlite").exists() and (run_dir / "embeddings.f32").exists()
@@ -182,7 +165,8 @@ def test_investigation_index_case_review_and_clip(tmp_path):
     assert case["segments"] and case["route"] and len(case["dwell_seconds"]) >= 2
     key = case["tracks"][0]["track_key"]
     is_person, vector = index.vector_for(key)
-    assert index.similar(vector, is_person, limit=3)[0]["track_key"] == key  # itself first
+    top = index.similar(vector, is_person, limit=3)
+    assert key in [r["track_key"] for r in top[:2]]  # itself at the top (ties with the same person)
 
     index.set_review(key, "rejected", person["global_id"])
     after = index.case(person["global_id"])
@@ -224,22 +208,14 @@ def test_time_windows_and_zone_geometry(tmp_path):
 def test_async_and_sync_reid_give_same_identities(tmp_path):
     """Background Re-ID must not change who is matched to whom on the self-test."""
     import csv
-    from multicam.selftest import generate_videos, ColorStubDetector, StubPlateDetector, StubOCR, \
-        _marker_resolver
+    from multicam.selftest import generate_videos, stub_config, stub_components
     from multicam.pipeline import Pipeline
-    from multicam.trackers import ByteTrack
 
     cameras = generate_videos(tmp_path / "videos")
     results = {}
     for mode in (False, True):
-        config = {"mode": "benchmark", "threads": 1, "process_fps": 10, "warmup_frames": 2,
-                  "classes": [0, 2], "track_buffer_seconds": 1.0, "car_linking": "plate_then_appearance",
-                  "min_track_frames": 3, "match_threshold": 0.4, "vehicle_match_threshold": 0.3,
-                  "crop_selection": "sharpness_size", "plate_conf_threshold": 0.5,
-                  "preprocessing": {"scope": "crop"}, "reid_async": mode, "motion_gate": False}
-        components = {"detector": ColorStubDetector(), "tracker_factory": lambda: ByteTrack(track_buffer=10),
-                      "person_reid": StubReID(dim=32), "vehicle_reid": StubReID(dim=32),
-                      "plate_detector": StubPlateDetector(), "ocr": StubOCR(resolver=_marker_resolver)}
+        config = stub_config(reid_async=mode, motion_gate=False)
+        components = stub_components()
         run_dir = tmp_path / f"run_{mode}"
         Pipeline(config, [dict(c) for c in cameras], run_dir=run_dir, components=components).run()
         rows = list(csv.DictReader(open(run_dir / "identities.csv", encoding="utf-8")))
@@ -248,3 +224,44 @@ def test_async_and_sync_reid_give_same_identities(tmp_path):
         results[mode] = sorted((r["track_key"].split(":")[0], r["class"], r["first_time"],
                                 r["last_time"], r["global_id"], r["matched_by"]) for r in rows)
     assert results[False] == results[True]
+
+
+def test_clean_boxes_flags_overlaps_and_edges():
+    from multicam.pipeline import Pipeline
+    outputs = [{"box": [10, 10, 50, 120]}, {"box": [30, 12, 70, 125]}, {"box": [200, 10, 240, 120]},
+               {"box": [0, 10, 40, 120]}, {"box": [300, 10, 340, 120]}, {"box": [336, 10, 376, 120]}]
+    flags = Pipeline._clean_boxes(outputs, outputs, 640, 360)
+    # two half-covered, one clean, one cut by the edge, two only touching (10% covered): clean
+    assert flags == [False, False, True, False, True, True]
+
+
+def test_selected_person_is_split_when_the_track_jumps_to_someone_else(tmp_path):
+    """In-camera swap check: a selected track whose pictures stop matching is cut."""
+    from multicam.selftest import generate_videos, stub_config, stub_components
+    from multicam.pipeline import Pipeline
+
+    cameras = generate_videos(tmp_path / "videos")
+    pipeline = Pipeline(stub_config(), cameras[:1], run_dir=tmp_path / "run", components=stub_components(),
+                        targets=[{"id": "t", "global_id": 1, "kind": "person", "camera_id": "cam1",
+                                  "embedding": [0.0] * 32}])
+    pipeline.logger = type("L", (), {"log_job": lambda self, row: None})()
+    pipeline.active = {"cam1": {}}
+    pipeline.camera_steps = {"cam1": 1}
+    item = {"global_timestamp": 1.0, "frame_index": 10}
+    track = pipeline._new_track_state("cam1", 5, {"box": [0, 0, 10, 30], "cls": 0}, item)
+    track.update(global_id=1, finalized=True, embedding=np.eye(32, dtype=np.float32)[0], emit_live=True)
+    pipeline.active["cam1"][5] = track
+    pipeline.person_gallery.identities[1].anchors = [np.eye(32, dtype=np.float32)[0]]
+    stranger = np.eye(32, dtype=np.float32)[1]
+    for step in range(2):
+        pipeline._apply_verify_job({"track": track, "embeddings": [stranger], "now": 2.0 + step})
+    fresh = pipeline.active["cam1"][5]
+    assert fresh is not track and fresh["track_key"] == "cam1:5.1" and fresh["global_id"] is None
+    assert track["ended"] and pipeline.split_count == 1
+    # The same person again does not split.
+    same = pipeline._new_track_state("cam1", 6, {"box": [0, 0, 10, 30], "cls": 0}, item)
+    same.update(global_id=1, finalized=True, embedding=np.eye(32, dtype=np.float32)[0])
+    pipeline.active["cam1"][6] = same
+    for step in range(3):
+        pipeline._apply_verify_job({"track": same, "embeddings": [np.eye(32, dtype=np.float32)[0]], "now": 3.0})
+    assert pipeline.active["cam1"][6] is same

@@ -51,7 +51,7 @@ def weight_status_note(config):
     """Flag runs whose Re-ID weights are not Re-ID-trained."""
     registry = load_registry()
     notes = []
-    for key, domain in (("reid", "person"), ("vehicle_reid", "vehicle")):
+    for key, domain in (("reid", "person"),):
         name = config.get(key)
         if not name or name in ("auto", "none"):
             continue
@@ -108,8 +108,8 @@ def run_comparison(experiment, cameras, progress=None, cancel_event=None):
                "global_ids": summary["global_ids"],
                "weights_note": weight_status_note(config)}
         row.update({k: v for k, v in override.items() if k in
-                    ("detector", "tracker", "reid", "vehicle_reid", "process_fps", "imgsz",
-                     "car_linking", "crop_selection", "ocr", "plate_detector", "device",
+                    ("detector", "tracker", "reid", "process_fps", "imgsz",
+                     "crop_selection", "device",
                      "decode_strategy", "person_id_timing", "motion_gate")})
         if experiment.get("ground_truth"):
             row.update(_accuracy(run_dir, experiment["ground_truth"]))

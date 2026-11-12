@@ -15,7 +15,7 @@ const Investigation = (() => {
   const COLORS = Object.keys(SWATCH);
   const GRID = (min) => `display:grid;grid-template-columns:repeat(auto-fill,minmax(${min}px,1fr));gap:12px`;
   const st = { run: null, cameras: {}, reviewMode: true, offset: 0, total: 0, gid: null, player: null,
-    filters: { cls: "", camera: "", min_cameras: 1, upper: "", lower: "", plate: "", uncertain: false, seeded: false, sort: "first", from: "", to: "" } };
+    filters: { cls: "", camera: "", min_cameras: 1, upper: "", lower: "", uncertain: false, seeded: false, sort: "first", from: "", to: "" } };
 
   /* ---------------- helpers ---------------- */
   const esc = (v) => escapeHtml(v);
@@ -83,7 +83,7 @@ const Investigation = (() => {
   function renderTargets(targets) {
     const box = $("inv-targets");
     if (!targets.length) {
-      box.innerHTML = `<div class="card text-sm text-taupe">No person or car was clicked before this analysis. Use the list below,
+      box.innerHTML = `<div class="card text-sm text-taupe">No person was selected before this analysis. Use the list below,
         or click any picture and “Find more like this” to follow someone.</div>`;
       return;
     }
@@ -100,7 +100,7 @@ const Investigation = (() => {
         </figure>`).join("");
       return `<div class="card mt-3">
         <div class="flex flex-wrap items-center gap-3">
-          <p class="font-semibold">${kindLabel(t.kind)} #${t.global_id} ${t.plate ? "· plate " + esc(t.plate) : ""}</p>${status}
+          <p class="font-semibold">${kindLabel(t.kind)} #${t.global_id}</p>${status}
           <div class="ml-auto flex gap-2">
             ${t.found ? `<button class="btn-primary text-xs" data-case="${t.global_id}">Open case</button>` : ""}
             ${t.has_embedding ? `<button class="btn-ghost text-xs" data-similar-target="${esc(t.id)}">Find more like this</button>` : ""}
@@ -127,14 +127,12 @@ const Investigation = (() => {
     const nCams = Math.max(1, Object.keys(st.cameras).length);
     $("inv-filters").innerHTML = `
       <div style="${GRID(150)}">
-        <label class="text-xs text-taupe">Show<select data-f="cls" class="input"><option value="">people and cars</option><option value="person">people</option><option value="vehicle">cars</option></select></label>
         <label class="text-xs text-taupe">Seen in camera<select data-f="camera" class="input"><option value="">any camera</option>${camOptions}</select></label>
         <label class="text-xs text-taupe">In at least<select data-f="min_cameras" class="input">${Array.from({ length: nCams }, (_, i) => `<option value="${i + 1}">${i + 1} camera${i ? "s" : ""}</option>`).join("")}</select></label>
         <label class="text-xs text-taupe">From minute<input data-f="from" type="number" min="0" class="input" placeholder="start"></label>
         <label class="text-xs text-taupe">To minute<input data-f="to" type="number" min="0" class="input" placeholder="end"></label>
-        <label class="text-xs text-taupe tip" data-tip="Approximate: lighting changes colours.">Top / car colour<select data-f="upper" class="input">${colorOptions}</select></label>
+        <label class="text-xs text-taupe tip" data-tip="Approximate: lighting changes colours.">Top colour<select data-f="upper" class="input">${colorOptions}</select></label>
         <label class="text-xs text-taupe">Trousers / skirt<select data-f="lower" class="input">${colorOptions}</select></label>
-        <label class="text-xs text-taupe tip" data-tip="Part of a plate is enough; look-alike characters (0/O, 8/B…) also match.">Plate<input data-f="plate" class="input" placeholder="e.g. UBA 12"></label>
         <label class="text-xs text-taupe">Order<select data-f="sort" class="input"><option value="first">first seen</option><option value="cameras">most cameras</option><option value="duration">longest present</option><option value="id">ID</option></select></label>
       </div>
       <div class="mt-3 flex flex-wrap gap-4 text-sm">
@@ -154,7 +152,7 @@ const Investigation = (() => {
     if (reset) { st.offset = 0; $("inv-people").innerHTML = ""; }
     const f = st.filters;
     const q = new URLSearchParams({ sort: f.sort, limit: 48, offset: st.offset, min_cameras: f.min_cameras });
-    ["cls", "camera", "upper", "lower", "plate"].forEach((k) => { if (f[k]) q.set(k, f[k]); });
+    ["camera", "upper", "lower"].forEach((k) => { if (f[k]) q.set(k, f[k]); });
     if (f.uncertain) q.set("uncertain", "true");
     if (f.seeded) q.set("seeded", "true");
     if (f.from !== "") q.set("start", Number(f.from) * 60);
@@ -169,7 +167,7 @@ const Investigation = (() => {
         <p class="mt-1 text-sm font-semibold">${kindLabel(p.class)} #${p.global_id}
           ${p.seeded ? '<span class="badge-ok">selected</span>' : ""}${p.uncertain ? ' <span class="badge-warn">check</span>' : ""}</p>
         <p class="text-xs text-taupe">${p.cameras.length} camera${p.cameras.length === 1 ? "" : "s"} · ${esc(clock(cam(p.cameras[0]), p.first))}<br>
-          present ${duration(p.last - p.first)} ${swatch(p.upper_color)} ${swatch(p.lower_color)} ${p.plates.length ? "· " + esc(p.plates[0]) : ""}</p>
+          present ${duration(p.last - p.first)} ${swatch(p.upper_color)} ${swatch(p.lower_color)}</p>
       </button>`).join(""));
     $("inv-people").querySelectorAll("[data-open]:not([data-bound])").forEach((b) => {
       b.dataset.bound = "1";
@@ -201,14 +199,14 @@ const Investigation = (() => {
     const nCams = Object.keys(st.cameras).length || Object.keys(c.dwell_seconds).length;
     const bestTracks = Object.values(c.best_per_camera || {});
     const hero = bestTracks.sort((a, b) => (b.boxes || 0) - (a.boxes || 0))[0];
-    const toCheck = c.tracks.filter((t) => t.uncertain && !t.review).length;
+    const toCheck = c.to_check ?? c.tracks.filter((t) => t.uncertain && !t.review).length;
     const colours = (() => {
       const top = {}, bottom = {};
       live.forEach((t) => { if (t.upper_color) top[t.upper_color] = (top[t.upper_color] || 0) + (t.boxes || 1); if (t.lower_color) bottom[t.lower_color] = (bottom[t.lower_color] || 0) + (t.boxes || 1); });
       const best = (o) => Object.entries(o).sort((a, b) => b[1] - a[1])[0]?.[0];
       return { top: best(top), bottom: best(bottom) };
     })();
-    const noun = c.class === "person" ? "person" : "car";
+    const noun = "person";
     box.innerHTML = `
       <header class="flex flex-wrap items-end gap-4">
         <div class="min-w-0 flex-1">
@@ -256,7 +254,6 @@ const Investigation = (() => {
                 <div class="flex flex-wrap gap-1.5 text-xs">
                   ${colours.top ? `<span class="rounded-md bg-sand px-2 py-1">${c.class === "person" ? "Top" : "Colour"} ${swatch(colours.top)} ${esc(colours.top)}</span>` : ""}
                   ${colours.bottom ? `<span class="rounded-md bg-sand px-2 py-1">Trousers ${swatch(colours.bottom)} ${esc(colours.bottom)}</span>` : ""}
-                  ${c.plates.length ? `<span class="rounded-md bg-sand px-2 py-1 font-mono">${esc(c.plates.join(", "))}</span>` : ""}
                 </div>
               </div>
             </div>
@@ -268,6 +265,7 @@ const Investigation = (() => {
               <span class="text-xs ${toCheck ? "text-ochre" : "text-taupe"}">${toCheck ? toCheck + " to check" : live.length + " in this case"}</span>
             </div>
             ${c.review_mode ? "" : '<p class="mt-1 text-xs text-taupe">Automatic report: confirming was switched off for this analysis.</p>'}
+            <div id="case-check" class="mt-3 flex flex-col gap-2"></div>
             <div id="case-tracks" class="mt-3 flex flex-col gap-2"></div>
           </div>
         </aside>
@@ -374,14 +372,52 @@ const Investigation = (() => {
       <span class="text-taupe">${esc(clock(cam(r.camera), r.start))} · ${duration(r.end - r.start)}</span></button>`).join(" ");
     $("case-route").querySelectorAll("[data-seek]").forEach((b) => b.addEventListener("click", () => st.player && st.player.seek(Number(b.dataset.seek))));
   }
+  function renderCheck(c) {
+    // Sightings the app was NOT sure about: kept out of the journey, player and
+    // exports until a person confirms them. Shown as a side-by-side comparison.
+    const box = $("case-check");
+    if (!box) return;
+    const pending = c.tracks.filter((t) => !t.confident && !t.review);
+    const reference = Object.values(c.best_per_camera || {}).sort((a, b) => (b.boxes || 0) - (a.boxes || 0))[0];
+    if (!pending.length) { box.innerHTML = ""; return; }
+    const shown = st.showAllChecks ? pending : pending.slice(0, 4);
+    box.innerHTML = `<div class="rounded-xl bg-ochre-soft/60 p-3">
+      <p class="text-sm font-semibold text-espresso">Is this the same person?</p>
+      <p class="text-xs text-taupe">The app was not sure, so ${pending.length === 1 ? "this sighting is" : "these sightings are"} not in the journey or video yet. Compare and decide.</p>
+      <div class="mt-2 flex flex-col gap-2">${shown.map((t) => `
+        <div class="flex items-center gap-2 rounded-lg bg-white p-2">
+          ${reference ? `<img src="${reference.thumb}" alt="Reference picture" title="Reference: ${esc(camName(reference.camera))}" class="h-20 w-14 rounded-md bg-sand object-contain">
+          <span class="text-taupe" aria-hidden="true">⇄</span>` : ""}
+          <img src="${t.thumb}" alt="Possible sighting" class="h-20 w-14 rounded-md bg-sand object-contain">
+          <div class="min-w-0 flex-1 text-xs">
+            <p class="font-semibold text-espresso">${esc(camName(t.camera))} · <span class="font-mono">${esc(clock(cam(t.camera), t.first))}</span></p>
+            <p class="text-taupe">${esc(t.reason || "similar, not certain")}</p>
+          </div>
+          ${c.review_mode ? `
+          <button class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-sage/25 bg-white text-sage hover:bg-sage-soft" aria-label="Yes, same person" title="Yes, same person" data-review="confirmed" data-key="${esc(t.track_key)}">✓</button>
+          <button class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-clay/25 bg-white text-clay hover:bg-clay-soft" aria-label="No, someone else" title="No, someone else" data-review="rejected" data-key="${esc(t.track_key)}">✕</button>` : ""}
+        </div>`).join("")}</div>
+      ${pending.length > 4 ? `<button class="btn-ghost mt-2 text-xs" id="check-toggle">${st.showAllChecks ? "Show fewer" : `Show all ${pending.length}`}</button>` : ""}
+    </div>`;
+    if ($("check-toggle")) $("check-toggle").onclick = () => { st.showAllChecks = !st.showAllChecks; renderCheck(c); };
+    box.querySelectorAll("[data-review]").forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await jsonPost(`/api/runs/${encodeURIComponent(st.run)}/review`, { track_key: b.dataset.key, verdict: b.dataset.review, global_id: c.global_id });
+        toast(b.dataset.review === "rejected" ? "Marked as someone else" : "Added to the journey");
+        openCase(c.global_id);
+      } catch (e) { toast(e.message, "error"); }
+    }));
+  }
+
   function renderTracks(c) {
-    const how = { appearance: "matched by looks", plate: "matched by number plate", new: "first sighting" };
-    const needsCheck = (t) => t.uncertain && t.review !== "confirmed" && t.review !== "rejected";
-    const ordered = [...c.tracks].sort((a, b) => (needsCheck(b) - needsCheck(a)) || ((a.first || 0) - (b.first || 0)));
+    renderCheck(c);
+    const how = { appearance: "matched by looks", new: "first sighting" };
+    const ordered = c.tracks.filter((t) => t.confident || t.review)
+      .sort((a, b) => (a.first || 0) - (b.first || 0));
     const shown = st.showAllTracks ? ordered : ordered.slice(0, 8);
     $("case-tracks").innerHTML = shown.map((t) => {
       const rejected = t.review === "rejected";
-      const unsure = t.uncertain && t.review !== "confirmed" && !rejected;
+      const unsure = false;
       const conf = t.confidence != null ? `${(t.confidence * 100).toFixed(0)}%` : "–";
       const state = t.review === "confirmed" ? '<span class="badge-ok">confirmed</span>'
         : rejected ? '<span class="badge-off">not this person</span>' : unsure ? '<span class="badge-warn">check</span>' : "";
@@ -575,7 +611,7 @@ const Investigation = (() => {
     $("live-status").textContent = paused ? "paused — nothing is being analysed until you resume"
       : d.status === "queued" ? "waiting for the analysis ahead of it…"
       : lv.message && !lv.frames_per_second ? lv.message
-      : lv.timeline_speed ? `${lv.timeline_speed.toFixed(2)}× real time · ${d.identified} people & cars identified so far` : "starting…";
+      : lv.timeline_speed ? `${lv.timeline_speed.toFixed(2)}× real time · ${d.identified} people identified so far` : "starting…";
 
     // Progress bars: update widths in place (no re-render, no flicker).
     const marks = lv.watermark_seconds || {}, durs = lv.duration_seconds || {};

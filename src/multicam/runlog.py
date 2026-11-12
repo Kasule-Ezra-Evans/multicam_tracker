@@ -22,30 +22,25 @@ import numpy as np
 
 FRAME_FIELDS = ["camera", "frame_index", "timestamp", "processed", "warmup", "gated", "motion",
                 "skipped", "decode_ms", "preprocess_ms", "detect_ms", "queue_wait_ms", "track_ms",
-                "crop_score_ms", "plate_detect_ms", "ocr_ms", "person_reid_ms", "vehicle_reid_ms",
+                "crop_score_ms", "person_reid_ms",
                 "matching_ms", "visualization_ms", "logging_ms",
                 "detections", "active_tracks", "gallery_size", "reid_backlog"]
 TRACK_FIELDS = ["camera", "frame_index", "timestamp", "class", "track_key",
                 "x1", "y1", "x2", "y2", "global_id"]
 IDENTITY_FIELDS = ["track_key", "global_id", "class", "cameras", "first_time", "last_time",
                    "matched_by", "match_distance", "margin", "uncertain", "low_evidence",
-                   "plate_unreadable", "plate_text", "seeded_target", "upper_color", "lower_color"]
-PLATE_FIELDS = ["track_key", "camera", "raw_text", "corrected_text", "confidence",
-                "plate_score", "straightness", "corners_found", "segments_found",
-                "segments_expected", "crop_file"]
+                   "seeded_target", "upper_color", "lower_color", "level", "reason", "clean_crops"]
 SYSTEM_FIELDS = ["time", "cpu_percent", "cpu_time_seconds", "ram_mb"]
 EMBEDDING_FIELDS = ["track_key", "camera", "class", "time", "global_id", "plate", "embedding"]
-JOB_FIELDS = ["kind", "tracks", "crops", "queued_ms", "person_reid_ms", "vehicle_reid_ms",
-              "plate_detect_ms", "ocr_ms", "total_ms"]
+JOB_FIELDS = ["kind", "tracks", "crops", "queued_ms", "person_reid_ms", "total_ms"]
 
 # Per-frame stage columns. Which ones are on the serial analysis path:
 #   queue_wait, track, crop_score, matching, logging, visualization
 # Which ones run in parallel elsewhere (they overlap, so never sum them):
 #   decode + preprocess (camera reader threads), detect (detector workers),
-#   person_reid / vehicle_reid / plate_detect / ocr (Re-ID worker; logged on the
-#   frame at which their results were applied).
-STAGES = ["decode", "preprocess", "detect", "queue_wait", "track", "crop_score", "plate_detect",
-          "ocr", "person_reid", "vehicle_reid", "matching", "visualization", "logging"]
+#   person_reid (Re-ID worker; logged on the frame at which its results were applied).
+STAGES = ["decode", "preprocess", "detect", "queue_wait", "track", "crop_score",
+          "person_reid", "matching", "visualization", "logging"]
 SERIAL_STAGES = ["queue_wait", "track", "crop_score", "matching", "visualization", "logging"]
 
 
@@ -161,20 +156,17 @@ class RunLogger:
         self.tracks = CsvBuffer(self.run_dir / "tracks.csv", TRACK_FIELDS, chunk_rows=5000)
         # Small chunks: the live run view shows new people within seconds.
         self.identities = CsvBuffer(self.run_dir / "identities.csv", IDENTITY_FIELDS, chunk_rows=20)
-        self.plates = CsvBuffer(self.run_dir / "plates.csv", PLATE_FIELDS, chunk_rows=200)
         self.system = CsvBuffer(self.run_dir / "system.csv", SYSTEM_FIELDS, chunk_rows=30)
         self.embeddings = CsvBuffer(self.run_dir / "track_embeddings.csv", EMBEDDING_FIELDS, chunk_rows=200)
         self.jobs = CsvBuffer(self.run_dir / "jobs.csv", JOB_FIELDS, chunk_rows=200)
         self._buffers = {"frame": self.frames, "track": self.tracks, "identity": self.identities,
-                         "plate": self.plates, "system": self.system, "embedding": self.embeddings,
+                         "system": self.system, "embedding": self.embeddings,
                          "job": self.jobs}
         self.stats = _StageStats()
         self.identity_count = 0
         self.global_ids = set()
-        self.plate_count = 0
         self.system_rows = []
-        self.job_totals = {key: 0.0 for key in ("person_reid_ms", "vehicle_reid_ms",
-                                                "plate_detect_ms", "ocr_ms", "total_ms")}
+        self.job_totals = {key: 0.0 for key in ("person_reid_ms", "total_ms")}
         self.job_count = 0
         self.wall_start = time.perf_counter()
         self.writer_busy_ms = 0.0
@@ -265,10 +257,6 @@ class RunLogger:
         self.identity_count += 1
         self.global_ids.add(row.get("global_id"))
         return self._submit(("identity", row))
-
-    def log_plate(self, row):
-        self.plate_count += 1
-        return self._submit(("plate", row))
 
     def log_system(self, row):
         self.system_rows.append(row)

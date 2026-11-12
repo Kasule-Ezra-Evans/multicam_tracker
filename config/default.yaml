@@ -28,52 +28,52 @@ motion_gate: true
 motion_threshold: 0.002    # fraction of thumbnail pixels that must change
 motion_keepalive_seconds: 2.0
 
-reid_async: true           # Re-ID/plates on a background worker (results identical either way)
+reid_async: true           # Re-ID on a background worker (results identical either way)
 reid_apply_lag_frames: 30  # each Re-ID result is applied exactly this many steps after it was
                            # requested -> identical results on every run, whatever the device speed
 reid_batch_tracks: 48      # tracks embedded together in one model call
 review_matches: true       # results show Confirm / Not this person on every sighting (false = fully automatic)
-person_id_timing: early    # early = decide after min_track_frames | at_end = when the track ends
+person_id_timing: early    # early = decide once there is enough clean evidence | at_end = when the track ends
 async_logging: true        # CSV/thumbnail writing on a background thread
-rect_inference: true       # 16:9 frames -> 480x288 detector input instead of 480x480
-process_fps: 10            # processed frames per second (timestamp-based skipping)
-imgsz: 640                 # detector input size
+rect_inference: true       # 16:9 frames -> e.g. 960x544 detector input instead of 960x960
+process_fps: 5             # processed frames per second (timestamp-based skipping)
 warmup_frames: 10          # excluded from timing statistics
-conf: 0.25                 # detector confidence threshold
 iou: 0.5                   # detector NMS IoU threshold
-classes: [0, 2]            # COCO classes: 0 person, 2 car (bus 5, truck 7, motorcycle 3)
+classes: [0]               # people only (car tracking was removed to focus on people)
 
-detector: yolo11n
-tracker: bytetrack         # bytetrack | ocsort | auto
+# ---- Models: chosen by measurement on our own footage, not menus ----------
+# See docs/ACCURACY_LOG.md and comparisons/*.json for the numbers.
+# Detector: YOLO11m at 960 px finds ~94% of recognisable people (>=100 px)
+# vs 65% for YOLO11n at 640 px (the old default), at ~140 ms/frame on the iGPU.
+detector: yolo11m
+imgsz: 960                 # detector picture size (per-camera override in Camera settings)
+conf: 0.3                  # detector confidence threshold
+tracker: bytetrack         # in-camera tracker (motion-based; appearance checks are added on top)
 track_buffer_seconds: 2.0  # converted to frames using process_fps
 
-reid: auto                 # auto = osnet_ain_x0_5 if ready else osnet_x0_5; "none" disables
-reid_input_size: [256, 128]   # height, width; public weights are trained at 256x128
-vehicle_reid: auto         # auto = osnet_x0_5 if ready else vehicle_reid_0001 if ready else none
-vehicle_reid_input_size: null  # null = each model's native size
+# Re-ID (who is who across cameras): auto = best ready model by our benchmark.
+reid: auto
+reid_input_size: [256, 128]   # height, width; the public Re-ID weights are trained at 256x128
 
-top_k_crops: 3             # best crops kept per person track
-top_n_car_crops: 3         # best crops kept per car track
-min_track_frames: 5        # processed frames before a person track is "stable"
+# ---- Evidence rules ----------------------------------------------------------
+top_k_crops: 5             # best clean pictures kept per track (averaged into one description)
+min_track_frames: 5        # processed frames before a track may be decided
+min_clean_crops: 2         # clean pictures needed for a confident decision (3 left most crowd tracks undecided)
+reid_min_height: 100       # px; smaller people cannot be recognised reliably -> never a strong link
+crop_overlap: 0.2          # share of a person's box covered by someone else above which a picture is not "clean"
 crop_selection: sharpness_size_straightness  # first | all | sharpness | sharpness_size | sharpness_size_straightness
 crop_score_weights: {sharpness: 1.0, size: 1.0, straightness: 1.0}
 
-match_threshold: 0.4       # person cosine distance, placeholder until tuned
-vehicle_match_threshold: 0.2   # stricter: similar cars merge easily; tune with evaluate.py sweep
-margin_threshold: 0.05     # below this margin to second-best -> uncertain
-embeddings_per_id: 5
+# ---- Matching (thresholds normally come from the Re-ID model's calibration) --
+# Fallbacks only, used when the model has no calibrated thresholds:
+match_threshold: 0.3       # strong link (cosine distance)
+possible_threshold: 0.4    # "possible" link, shown for a human check
+switch_threshold: 0.5      # single-picture swap check for selected people
+margin_threshold: 0.05     # a strong link must beat the nearest DIFFERENT-looking person by this
+embeddings_per_id: 5       # recent views kept per identity (anchors are kept separately, never evicted)
 gallery_ttl_seconds: 1800
-
-car_linking: plate_then_appearance  # plate | appearance | plate_then_appearance
-plate_stage_enabled: true  # false skips plate detector and OCR entirely
-plate_detector: plate_yolov8n   # or auto
-ocr: paddleocr             # paddleocr | seg_cnn | crnn | auto
-paddleocr_mode: rec_only   # rec_only | det_rec (paddleocr only)
-plate_votes: 1
-plate_conf_threshold: 0.5
-plate_max_edits: 1
-straightness_default: 0.7
-perspective_correction: false
+verify_seconds: 1.0        # how often a selected person's track is re-checked
+switch_confirmations: 2    # failed checks in a row before a track is split
 
 save_crops: false
 

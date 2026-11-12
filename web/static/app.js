@@ -287,13 +287,6 @@ function loadSelectCamera() {
   });
   $("click-status").textContent = "Press Play, pause on a clear frame, then click a " + targetKind + ".";
 }
-document.querySelectorAll("#mode-toggle .kind-btn").forEach((b) => b.addEventListener("click", () => {
-  targetKind = b.dataset.kind;
-  document.querySelectorAll("#mode-toggle .kind-btn").forEach((x) => {
-    x.className = "kind-btn px-5 py-2 text-sm font-semibold " + (x === b ? "bg-caramel text-white" : "bg-white text-espresso");
-  });
-  $("click-status").textContent = "Now click a " + targetKind + " in the paused picture.";
-}));
 function syncSelectButton() {
   const playing = !!(selectPlayer && selectPlayer.playing);
   $("sel-play").textContent = playing ? "❚❚ Pause" : "▶ Play";
@@ -325,9 +318,11 @@ async function addTarget(body, camera) {
     const target = await jsonPost("/api/targets", body);
     stepDone.select = true;
     lastClickBox = target.box;
-    toast(`Added ${target.kind} #${target.global_id}${target.plate ? " (plate " + target.plate + ")" : ""}`);
+    toast(`Added person #${target.global_id}` + (target.views > 1 ? ` · ${target.views} pictures of them` : ""));
     const how = { zoomed: " (found by zooming in)", drawn: " (your box)" }[target.selected_by] || "";
-    $("click-status").innerHTML = `Selected ${target.kind} #${target.global_id}${how}. Click more, or continue. ${visibilityAdvice(target, camera)}`;
+    $("click-status").innerHTML = `Selected person #${target.global_id}${how}` +
+      (target.views > 1 ? ` · ${target.views} pictures of them from nearby frames (different poses help matching)` : "") +
+      `. Click more, or continue. ${visibilityAdvice(target, camera)}`;
     $("click-status").querySelectorAll("[data-imgsz]").forEach((b) => b.addEventListener("click", async () => {
       await jsonPost(`/api/cameras/${b.dataset.cam}/imgsz`, { imgsz: Number(b.dataset.imgsz) }, "PUT");
       toast(`${camera.name} will be analysed at picture size ${b.dataset.imgsz}`);
@@ -367,7 +362,7 @@ window.addEventListener("mouseup", async () => {
 });
 $("play-canvas").addEventListener("click", async (event) => {
   if (!selectPlayer || drawMode) return;
-  if (selectPlayer.playing) { toast("Pause first, then click the person or car", "error"); return; }
+  if (selectPlayer.playing) { toast("Pause first, then click the person", "error"); return; }
   const [x, y] = canvasPoint(event);
   const camera = cameras.find((c) => c.id === $("target-camera").value);
   await addTarget({ camera_id: camera.id, time: selectPlayer.current, x, y, kind: targetKind }, camera);
@@ -376,7 +371,7 @@ $("play-canvas").addEventListener("click", async (event) => {
   // "Draw a box" button next to the click status line
   const button = document.createElement("button");
   button.id = "draw-box-btn"; button.className = "btn-ghost text-xs mt-2";
-  button.title = "When a click finds nobody (crowds, far away, partly hidden), drag a box around the person or car.";
+  button.title = "When a click finds nobody (crowds, far away, partly hidden), drag a box around the person.";
   button.addEventListener("click", () => setDrawMode(!drawMode));
   $("click-status").insertAdjacentElement("afterend", button);
   setDrawMode(false);
@@ -393,7 +388,7 @@ async function refreshTargets() {
       <img src="/api/targets/${t.id}/thumb" class="h-14 w-14 rounded-lg object-cover" alt="">
       <div class="min-w-0 flex-1">
         <p class="text-sm font-semibold"><span class="mr-1 inline-block h-3 w-3 rounded-full" style="background:${idColor(t.global_id)}"></span>${t.kind} #${t.global_id}</p>
-        <p class="truncate text-xs text-taupe">${t.plate ? "plate " + t.plate + " · " : ""}at ${fmt(t.time)} s</p>
+        <p class="truncate text-xs text-taupe">at ${fmt(t.time)} s${t.views > 1 ? " · " + t.views + " pictures" : ""}</p>
       </div>
       <button class="btn-danger text-xs" data-del="${t.id}">Remove</button>`;
     list.appendChild(row);
@@ -403,69 +398,35 @@ async function refreshTargets() {
   }));
 }
 
-/* ---------------- step 3: model cards ---------------- */
+/* ---------------- step 3: settings ---------------- */
 let options = {}, config = {};
-const ROLES = [
-  ["detector", "Find people & cars", "Looks at every frame and draws boxes around people and cars. Bigger models are more accurate but slower."],
-  ["tracker", "Follow movement in one camera", "Connects the boxes frame-to-frame inside one camera so each person or car keeps its number while on screen."],
-  ["reid", "Recognise the same person", "Compares how a person looks (clothes, build) so the same person gets the same number in different cameras. Faces are never used."],
-  ["vehicle_reid", "Recognise the same car", "Same idea for cars, used when the number plate cannot be read."],
-  ["plate_detector", "Find licence plates", "Finds the plate rectangle on each car so its text can be read."],
-  ["ocr", "Read plate text", "Reads the letters and numbers on a plate, so the same car can be matched by its plate across cameras."],
-];
+// No model menus: the app always uses the models that measured best on real
+// footage (accuracy first, still comfortable on an ordinary laptop).
 async function refreshModelCards() {
-  options = await api("/api/options");
   config = await api("/api/config");
   const container = $("model-cards");
-  container.innerHTML = "";
-  for (const [key, label, tip] of ROLES) {
-    const items = options[key] || [];
-    const card = document.createElement("div");
-    card.className = "card";
-    card.innerHTML = `
-      <label class="tip field-label" data-tip="${tip}">${label} <span class="text-taupe">ⓘ</span></label>
-      <div class="flex items-center gap-2">
-        <select id="cfg-${key}" class="input flex-1"></select>
-        <span id="chip-${key}"></span>
-      </div>
-      <div class="mt-2 flex items-center gap-2">
-        <button id="dl-${key}" class="btn-ghost hidden text-xs">Download</button>
-        <p id="note-${key}" class="text-xs text-taupe"></p>
-      </div>`;
-    container.appendChild(card);
-    const select = card.querySelector("select");
-    // Only models that can run here; the rest are listed on the Models page.
-    const runnable = items.filter((m) => m.status === "ready" || m.name === config[key]);
-    const hidden = items.length - runnable.length;
-    select.innerHTML = `<option value="auto">Automatic (best ready model)</option>` +
-      (key === "reid" || key === "vehicle_reid" ? `<option value="none">Off</option>` : "") +
-      runnable.map((m) => `<option value="${m.name}">${m.name}</option>`).join("");
-    if (hidden > 0) card.querySelector("p[id^=note-]").dataset.hidden = `${hidden} more on the Models page (download, export or train).`;
-    select.value = config[key] || "auto";
-    const update = () => {
-      const name = select.value;
-      const model = items.find((m) => m.name === name);
-      const chip = $("chip-" + key), dl = $("dl-" + key), note = $("note-" + key);
-      const more = note.dataset.hidden ? " " + note.dataset.hidden : "";
-      if (!model) { chip.innerHTML = '<span class="badge-ok">Ready</span>'; dl.classList.add("hidden"); note.textContent = "The app picks the best installed model." + more; return; }
-      const f = friendlyStatus(model);
-      chip.innerHTML = `<span class="tip ${f.cls}" data-tip="${f.tip}">${f.label}</span>`;
-      dl.classList.toggle("hidden", !(model.download_url && model.status !== "ready"));
-      dl.onclick = async () => { dl.disabled = true; dl.textContent = "Downloading…"; await jsonPost("/api/models/download", { name: model.name }); toast("Downloaded " + model.name); refreshModelCards(); };
-      note.textContent = model.trained_on && model.trained_on !== "unknown" ? "Trained on: " + model.trained_on : "";
-    };
-    select.addEventListener("change", update); update();
-  }
+  container.innerHTML = '<p class="text-sm text-taupe">Loading…</p>';
+  let used = null;
+  try { used = await api("/api/models-in-use"); } catch (e) { /* older server */ }
+  const thresholds = used && used.reid && used.reid.thresholds;
+  const cards = used ? [
+    ["Find people", `${used.detector.name} · ${used.detector.imgsz} px`, used.detector.why],
+    ["Recognise the same person", used.reid.name || "–", used.reid.why +
+      (thresholds ? ` Confident link below ${thresholds.strict}, “possible” (for you to check) below ${thresholds.possible}.` : "")],
+    ["Follow movement in one camera", `${used.tracker} + appearance checks`,
+     "Connects boxes frame to frame; the selected people are re-checked about once a second so a swap in a crowd is caught and cut."],
+  ] : [];
+  container.innerHTML = cards.map(([label, name, why]) => `
+    <div class="card">
+      <p class="field-label">${label}</p>
+      <p class="font-mono text-sm font-semibold text-espresso">${name}</p>
+      <p class="mt-1.5 text-xs leading-relaxed text-taupe">${why}</p>
+    </div>`).join("") || '<p class="text-sm text-taupe">Model information unavailable.</p>';
   buildAdvanced();
 }
 const ADVANCED = [
-  ["process_fps", "Frames analysed per second", 1, "How many frames per second to look at. Higher follows fast movement better but is slower."],
-  ["imgsz", "Detector picture size", 32, "Size of the picture given to the detector. Bigger sees small distant objects better but is slower."],
-  ["camera_workers", "Detector calls in flight (0 = auto)", 1, "How many frames the detector works on at the same time. Auto picks 4 on the built-in graphics chip and a safe number for the processor otherwise. Tracking and matching still happen in timestamp order."],
-  ["conf", "Detection certainty", 0.05, "Minimum confidence to accept a detection. Raise it to ignore faint guesses."],
-  ["match_threshold", "Same-person strictness", 0.05, "How alike two people must look to be called the same person. Lower = stricter (fewer wrong merges)."],
-  ["vehicle_match_threshold", "Same-car strictness", 0.05, "How alike two cars must look to be called the same car. Lower = stricter."],
-  ["min_track_frames", "Frames before trusting a track", 1, "How many frames a person must be seen before the app commits to following them."],
+  ["process_fps", "Frames analysed per second", 1, "How many frames per second to look at. Higher follows fast movement and crowds better but takes longer. 5 is a good balance."],
+  ["camera_workers", "Detector calls in flight (0 = auto)", 1, "How many frames the detector works on at the same time. Auto picks the best number for this computer. Tracking and matching still happen in timestamp order."],
 ];
 function buildAdvanced() {
   const box = $("adv-fields");
@@ -477,21 +438,6 @@ function buildAdvanced() {
     box.appendChild(div);
     div.querySelector("input").addEventListener("change", saveConfig);
   }
-  const linking = document.createElement("div");
-  linking.innerHTML = `<label class="tip field-label" data-tip="How cars are matched across cameras: by number plate first, by looks only, or by looks only ignoring plates.">How cars are matched ⓘ</label>
-    <select id="adv-car_linking" class="input">${options.car_linking.map((v) => `<option>${v}</option>`).join("")}</select>`;
-  box.appendChild(linking);
-  linking.querySelector("select").value = config.car_linking;
-  linking.querySelector("select").addEventListener("change", saveConfig);
-
-  const plates = document.createElement("div");
-  plates.innerHTML = `<label class="field-label">Plate detection and OCR</label>
-    <select id="adv-plate_stage_enabled" class="input">
-      <option value="true">On</option><option value="false">Off</option>
-    </select>`;
-  box.appendChild(plates);
-  plates.querySelector("select").value = config.plate_stage_enabled === false ? "false" : "true";
-  plates.querySelector("select").addEventListener("change", saveConfig);
 
   for (const [key, label, tip, choices] of SPEED_CHOICES) {
     const div = document.createElement("div");
@@ -522,7 +468,6 @@ function buildAdvanced() {
   box.appendChild(hw);
   api("/api/hardware").then((h) => {
     const cpu = h.cpu || {};
-    const devices = Object.values(h.openvino_devices || {}).join(", ") || "none found";
     const acc = Object.keys(h.openvino_devices || {}).filter((d) => d !== "CPU");
     hw.textContent = `This computer: ${cpu.performance_cores ?? "?"} performance + ${cpu.efficient_cores ?? 0} efficient CPU cores` +
       (acc.length ? ` · also found: ${acc.map((d) => h.openvino_devices[d]).join(", ")}. Each model is placed automatically on whichever of these runs it fastest (tested once on this computer); video decoding uses the graphics chip.`
@@ -532,8 +477,6 @@ function buildAdvanced() {
 const SPEED_CHOICES = [
   ["decode_strategy", "Frame sampling", "Automatic reads only the video's keyframes when they are frequent enough for the frames-per-second you chose (much faster, and keyframes are the sharpest frames). The real rate used is shown in the results.",
     [["auto", "Automatic (keyframes when possible)"], ["keyframes", "Keyframes only"], ["frames", "Exact frames per second"]]],
-  ["person_id_timing", "When to decide who a person is", "Early: after a few frames, so IDs appear quickly. At end: when the person leaves the camera, using the best pictures from their whole visit (more evidence, IDs appear later).",
-    [["early", "Early (after a few frames)"], ["at_end", "When the person leaves the view"]]],
   ["review_matches", "Let me confirm or reject matches", "On: the results show Confirm / Not this person buttons next to every sighting, so a person checks the machine's matches and the case only keeps what was confirmed. Off: a fully automatic report.",
     [["true", "Yes, show Confirm / Not this person"], ["false", "No, fully automatic"]]],
   ["motion_gate", "Skip empty, unchanging frames", "When nobody is being followed in a camera and its picture is not changing, skip the detector for that frame. Big savings on quiet CCTV footage.",
@@ -541,12 +484,8 @@ const SPEED_CHOICES = [
 ];
 function collectConfig() {
   const out = {};
-  ROLES.forEach(([key]) => { out[key] = $("cfg-" + key).value; });
   ADVANCED.forEach(([key]) => { const el = $("adv-" + key); if (el) out[key] = Number(el.value); });
-  const linking = $("adv-car_linking"); if (linking) out.car_linking = linking.value;
-  const plates = $("adv-plate_stage_enabled"); if (plates) out.plate_stage_enabled = plates.value === "true";
   const sampling = $("adv-decode_strategy"); if (sampling) out.decode_strategy = sampling.value;
-  const idTiming = $("adv-person_id_timing"); if (idTiming) out.person_id_timing = idTiming.value;
   const review = $("adv-review_matches"); if (review) out.review_matches = review.value === "true";
   const gate = $("adv-motion_gate"); if (gate) out.motion_gate = gate.value === "true";
   return out;
@@ -578,7 +517,7 @@ async function refreshRuns() {
     row.innerHTML = `
       <div class="min-w-0 flex-1">
         <p class="text-sm font-semibold">${escapeHtml(run.name || run.id)}</p>
-        <p class="text-xs text-taupe">${run.status === "paused" ? `paused at ${Math.round((run.progress || 0) * 100)}% — resume to continue` : run.status === "done" ? `${s.global_ids ?? "–"} people & cars · ${s.frames_processed ?? "–"} frames${speed}` : run.status === "running" ? `working… ${Math.round((run.progress || 0) * 100)}%${liveText(run.live)}` : run.status === "queued" ? "waiting for the current analysis to finish" : run.status}</p>
+        <p class="text-xs text-taupe">${run.status === "paused" ? `paused at ${Math.round((run.progress || 0) * 100)}% — resume to continue` : run.status === "done" ? `${s.global_ids ?? "–"} people · ${s.frames_processed ?? "–"} frames${speed}` : run.status === "running" ? `working… ${Math.round((run.progress || 0) * 100)}%${liveText(run.live)}` : run.status === "queued" ? "waiting for the current analysis to finish" : run.status}</p>
       </div>
       ${run.status === "done" ? `<button class="btn-ghost text-xs" data-rename="${escapeHtml(run.id)}">Rename</button>` : ""}
       ${run.status === "running" || run.status === "paused" ? `<button class="btn-ghost text-xs" data-watch="${run.id}">Watch live</button>
@@ -651,7 +590,7 @@ function pollRun(id) {
       eta = ` · about ${formatDuration(total - elapsed)} left`;
     }
     $("run-status").textContent = job.status === "running"
-      ? `${job.name ? job.name + " · " : ""}Reading videos, finding people & cars, matching across cameras… ${pct}%${eta}${liveText(job.live)}`
+      ? `${job.name ? job.name + " · " : ""}Reading videos, finding people, matching across cameras… ${pct}%${eta}${liveText(job.live)}`
       : job.status === "queued" ? `${job.name ? job.name + " · " : ""}Waiting for the analysis that is already running to finish…`
       : job.status === "paused" ? `${job.name ? job.name + " · " : ""}Paused at ${pct}%. Press Resume to continue where it stopped.`
       : job.status === "done" ? "Finished — opening your results." : "Stopped or failed: " + (job.error || "");
@@ -708,12 +647,11 @@ async function loadResearch(id) {
 function buildSummaryCards() {
   const s = replay.summary;
   const people = new Set(replay.identities.filter((i) => i.class === "person").map((i) => i.global_id)).size;
-  const cars = new Set(replay.identities.filter((i) => i.class !== "person").map((i) => i.global_id)).size;
-  const plates = new Set(replay.plates.filter((p) => p.corrected_text).map((p) => p.corrected_text)).size;
+  const possible = replay.identities.filter((i) => i.class === "person" && i.uncertain === "True").length;
   const cards = [
     ["People tracked", people, "Distinct people followed across all cameras."],
-    ["Cars tracked", cars, "Distinct vehicles followed across all cameras."],
-    ["Plates read", plates, "Different licence plates successfully read."],
+    ["Sightings to check", possible, "Links the app was not sure about. They are kept apart until you confirm them."],
+    ["Track swaps caught", s.track_splits ?? "–", "Times a selected person's track jumped to someone else in a crowd and was cut there."],
     ["Analysis time", fmt(s.wall_clock_seconds) + " s", "How long the analysis took on this computer."],
   ];
   $("summary-cards").innerHTML = cards.map(([label, value, tip]) => `
@@ -879,36 +817,32 @@ function buildStoryCards() {
 function buildNeedsReview() {
   const box = $("needs-review");
   const stories = (replay.stories || []).filter((s) => s.uncertain);
-  const plates = (replay.plates || []).filter((p) => p.corrected_text && Number(p.confidence) < 0.7);
-  if (!stories.length && !plates.length) {
+  if (!stories.length) {
     box.innerHTML = '<p class="text-sm text-taupe">Nothing flagged — every match looked confident.</p>';
     return;
   }
   let html = '<ul class="space-y-2 text-sm">';
-  stories.forEach((s) => { html += `<li>• ${s.cls} #${s.id}: matched across cameras but the margin was small — check the replay.</li>`; });
-  plates.forEach((p) => { html += `<li>• Plate read “${p.corrected_text}” with only ${Math.round(Number(p.confidence) * 100)}% confidence — verify by eye.</li>`; });
+  stories.forEach((s) => { html += `<li>• Person #${s.id}: some sightings are only a possible match — check them in Investigate.</li>`; });
   box.innerHTML = html + "</ul>";
 }
 function buildRecipe() {
   const cfg = replay.config || {};
   const models = (replay.models || []).filter((m) => m.name);
-  const named = { detector: "find people & cars", tracker: "follow movement", reid: "recognise people",
-    vehicle_reid: "recognise cars", plate_detector: "find plates", ocr: "read plates" };
+  const named = { detector: "find people", tracker: "follow movement", reid: "recognise people" };
   const lines = models.map((m) => `<span class="badge-ok mr-1">${m.name}</span> ${named[m.type] || m.type}`).join(" · ");
   $("recipe-card").innerHTML = `
     <p class="text-xs uppercase tracking-wide text-taupe">Recipe used for this analysis</p>
     <p class="mt-2 text-sm leading-relaxed">${lines || "–"}</p>
-    <p class="mt-2 text-xs text-taupe">Settings: ${cfg.process_fps ?? "–"} frames/s · detector input ${cfg.imgsz ?? "–"}px ·
-      car matching “${(cfg.car_linking || "").replace(/_/g, " ")}” · person strictness ${cfg.match_threshold ?? "–"} · car strictness ${cfg.vehicle_match_threshold ?? "–"}</p>`;
+    <p class="mt-2 text-xs text-taupe">Settings: ${cfg.process_fps ?? "–"} frames/s · detector input ${cfg.imgsz ?? "–"}px</p>`;
 }
 function buildSummaryTable() {
   const s = replay.summary;
   const rows = [
     ["Cameras", replay.cameras.length], ["Frames analysed", s.frames_processed],
-    ["People & cars found", s.global_ids], ["Speed", fmt(s.throughput_fps) + " frames/s"],
+    ["People found", s.global_ids], ["Speed", fmt(s.throughput_fps) + " frames/s"],
     ["Real-time factor", fmt(s.real_time_factor, 2) + "×"], ["Peak memory", fmt(s.peak_ram_mb, 0) + " MB"],
-    ["Person model", s.person_reid_model || "–"], ["Car model", s.vehicle_reid_model || "–"],
-    ["Plate reading", s.plate_stage_enabled ? "on" : "off"], ["Your clicked targets", s.seeded_targets ?? 0],
+    ["Person model", s.person_reid_model || "–"], ["Detector", s.detector_model || "–"],
+    ["Track swaps caught", s.track_splits ?? "–"], ["Your selected people", s.seeded_targets ?? 0],
   ];
   $("summary-table").innerHTML = rows.map(([k, v]) =>
     `<tr class="border-t border-line"><td class="p-2 text-taupe">${k}</td><td class="p-2 font-semibold">${v}</td></tr>`).join("");
@@ -916,7 +850,7 @@ function buildSummaryTable() {
 
 /* charts with PNG download */
 let chartDefs = [];
-const STAGE_LABELS = { decode: "Reading video", preprocess: "Enhancing", detect: "Finding objects", track: "Following in camera", crop_score: "Choosing best snapshots", plate_detect: "Finding plates", ocr: "Reading plates", person_reid: "Comparing people", vehicle_reid: "Comparing cars", matching: "Matching across cameras", visualization: "Drawing", logging: "Saving logs" };
+const STAGE_LABELS = { decode: "Reading video", preprocess: "Enhancing", detect: "Finding objects", track: "Following in camera", crop_score: "Choosing best snapshots", person_reid: "Comparing people", matching: "Matching across cameras", visualization: "Drawing", logging: "Saving logs" };
 function buildCharts() {
   const container = $("charts");
   container.innerHTML = "";
@@ -927,8 +861,8 @@ function buildCharts() {
   const series = [
     ["Computer load over time (CPU %)", system.map((r) => ({ t: Number(r.time), v: Number(r.cpu_percent) })), "line", "How busy your computer was during the analysis."],
     ["Memory used over time (MB)", system.map((r) => ({ t: Number(r.time), v: Number(r.ram_mb) })), "line", "How much memory the analysis used."],
-    ["Time to process one frame (ms)", frames.map((f) => ({ t: Number(f.timestamp), v: ["decode", "preprocess", "detect", "track", "crop_score", "plate_detect", "ocr", "person_reid", "vehicle_reid", "matching", "visualization", "logging"].reduce((s, k) => s + Number(f[k + "_ms"] || 0), 0) })), "line", "Lower is faster. Spikes mean a heavy moment (e.g. reading a plate)."],
-    ["People & cars on screen over time", frames.map((f) => ({ t: Number(f.timestamp), v: Number(f.active_tracks) })), "line", "How many people/cars were visible at each moment."],
+    ["Time to process one frame (ms)", frames.map((f) => ({ t: Number(f.timestamp), v: ["decode", "preprocess", "detect", "track", "crop_score", "person_reid", "matching", "visualization", "logging"].reduce((s, k) => s + Number(f[k + "_ms"] || 0), 0) })), "line", "Lower is faster. Spikes mean a heavy moment (e.g. a crowd arriving)."],
+    ["People on screen over time", frames.map((f) => ({ t: Number(f.timestamp), v: Number(f.active_tracks) })), "line", "How many people were visible at each moment."],
     ["Where the time went (average ms per frame)", Object.entries(stages).filter(([, v]) => v.mean > 0).sort((a, b) => b[1].mean - a[1].mean).map(([k, v]) => ({ label: STAGE_LABELS[k] || k, v: v.mean })), "bar", "Which part of the analysis costs the most time."],
   ];
   series.forEach(([title, points, kind, tip], index) => {
@@ -1125,34 +1059,11 @@ $("play-canvas").addEventListener("mousemove", async (event) => {
 });
 $("play-canvas").addEventListener("mouseleave", () => drawHover(null));
 
-/* ---------------- presets ---------------- */
-const SPEED_DEFAULTS = { device: "auto", hw_decode: "auto", motion_gate: true, decode_strategy: "auto", person_id_timing: "early" };
-const PRESETS = {
-  fast: { process_fps: 5, imgsz: 480, conf: 0.3, detector: "yolo11n", min_track_frames: 3,
-    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0, ...SPEED_DEFAULTS },
-  people_only_fast: { process_fps: 5, imgsz: 480, conf: 0.3, detector: "yolo11n", min_track_frames: 3,
-    classes: [0], plate_stage_enabled: false, vehicle_reid: "none", car_linking: "appearance", camera_workers: 0, ...SPEED_DEFAULTS },
-  balanced: { process_fps: 10, imgsz: 640, conf: 0.25, detector: "yolo11n", min_track_frames: 5,
-    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0, ...SPEED_DEFAULTS },
-  accurate: { process_fps: 15, imgsz: 640, conf: 0.2, detector: "yolo11s", min_track_frames: 5,
-    classes: [0, 2], plate_stage_enabled: true, vehicle_reid: "auto", car_linking: "plate_then_appearance", camera_workers: 0, ...SPEED_DEFAULTS },
-};
-document.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", async () => {
-  const p = PRESETS[b.dataset.preset];
-  for (const [key, value] of Object.entries(p)) {
-    const el = $("cfg-" + key) || $("adv-" + key);
-    if (el) el.value = String(value);
-  }
-  await jsonPost("/api/config", p, "PUT");
-  toast("Preset applied: " + b.textContent);
-}));
-
 /* ---------------- compare wizard ---------------- */
-const CMP_ROLE = { detector: "detector", reid: "reid", tracker: "tracker", ocr: "ocr",
-  vehicle_reid: "vehicle_reid", plate_detector: "plate_detector" };
+const CMP_ROLE = { detector: "detector", reid: "reid", tracker: "tracker" };
 const CMP_FIXED = {
   process_fps: [2, 4, 5, 10, 15],
-  imgsz: [320, 416, 480, 640],
+  imgsz: [480, 640, 960, 1280],
   device: ["auto", "cpu", "gpu", "npu"],
   decode_strategy: ["keyframes", "frames"],
   person_id_timing: ["early", "at_end"],
@@ -1185,7 +1096,7 @@ async function refreshGroundTruthSelect() {
     const sets = await api("/api/ground-truth");
     const select = $("cmp-gt"), current = select.value;
     select.innerHTML = `<option value="">No ground truth (speed only)</option>` +
-      sets.map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)} · ${s.people_and_cars ?? "?"} people & cars, ${s.start ?? 0}-${s.end ?? "?"} s</option>`).join("");
+      sets.map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)} · ${s.people_and_cars ?? "?"} people, ${s.start ?? 0}-${s.end ?? "?"} s</option>`).join("");
     select.value = current;
   } catch (e) { /* optional */ }
 }
@@ -1225,7 +1136,7 @@ $("gt-save").addEventListener("click", async () => {
     const result = await jsonPost("/api/ground-truth", {
       name: $("gt-name").value.trim(), run_id: run,
       start: Number($("gt-start").value || 0), end: Number($("gt-end").value || 120), labels });
-    toast(`Saved ground truth "${result.name}": ${result.people_and_cars} people & cars, ${result.boxes} boxes`);
+    toast(`Saved ground truth "${result.name}": ${result.people_and_cars} people, ${result.boxes} boxes`);
     $("gt-status").textContent = `Saved as ${result.name}. Choose it in Compare to score accuracy.`;
     refreshGroundTruthSelect();
   } catch (e) { toast(e.message, "error"); }
@@ -1292,7 +1203,7 @@ function renderComparison(state, vary) {
   let html = `<div class="card overflow-auto p-0"><table class="w-full text-sm">
     <thead class="bg-white text-left text-xs uppercase tracking-wide text-taupe"><tr>
       <th class="p-2">${vary}</th><th class="p-2">Speed (frames/s)</th><th class="p-2">× real time</th><th class="p-2">Time per frame (ms)</th>
-      <th class="p-2">Peak memory (MB)</th><th class="p-2">People & cars found</th>
+      <th class="p-2">Peak memory (MB)</th><th class="p-2">People found</th>
       ${hasAccuracy ? '<th class="p-2 tip" data-tip="Identity accuracy across all cameras against your ground truth (0-1, higher is better).">IDF1 ⓘ</th><th class="p-2">Detection recall</th><th class="p-2">Wrong person links</th>' : ""}
       <th class="p-2">Status</th></tr></thead><tbody>`;
   table.forEach((t) => {
@@ -1309,7 +1220,7 @@ function renderComparison(state, vary) {
     const fastest = ok.reduce((a, b) => (a.fps > b.fps ? a : b));
     const most = ok.reduce((a, b) => ((a.ids ?? 0) >= (b.ids ?? 0) ? a : b));
     html += `<p class="card mt-4 text-sm leading-relaxed">In plain words: <b>${fastest.value}</b> was the fastest
-      (${fmt(fastest.fps)} frames/s). <b>${most.value}</b> found the most people & cars (${most.ids ?? "–"}).
+      (${fmt(fastest.fps)} frames/s). <b>${most.value}</b> found the most people (${most.ids ?? "–"}).
       ${fastest.value === most.value ? "One option wins on both — a clear choice." : "Choose based on whether speed or thoroughness matters more for this footage."}</p>`;
   }
   html += `<div class="mt-3 flex gap-2"><button class="btn-ghost text-xs" id="cmp-dl">Download comparison (CSV-ready JSON)</button></div>`;
@@ -1329,7 +1240,7 @@ $("rr-run").addEventListener("click", async () => {
   const a = await api("/api/runs/" + $("rr-a").value + "/replay");
   const b = await api("/api/runs/" + $("rr-b").value + "/replay");
   const rows = [["measure", a.run_id, b.run_id],
-    ["People & cars found", a.summary.global_ids, b.summary.global_ids],
+    ["People found", a.summary.global_ids, b.summary.global_ids],
     ["Frames analysed", a.summary.frames_processed, b.summary.frames_processed],
     ["Speed (frames/s)", fmt(a.summary.throughput_fps), fmt(b.summary.throughput_fps)],
     ["Time per frame (ms)", fmt(a.summary.latency_ms.mean), fmt(b.summary.latency_ms.mean)],

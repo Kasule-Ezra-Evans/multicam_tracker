@@ -1,9 +1,10 @@
 """Workspace state: uploaded cameras, clicked targets, config and model cache.
 
 The workspace is persisted to data/workspace.json so uploads and clicked
-targets survive a server restart. Clicking a person or car in a paused video
-creates a "target" whose appearance embedding (and plate, for cars) seeds the
-matching gallery, so the selected object keeps one global ID across cameras.
+targets survive a server restart. Clicking a person in a paused video creates
+a "target": several pictures of them (the clicked frame and nearby frames, so
+different poses) seed the matching gallery, so the selected person keeps one
+global ID across cameras.
 """
 
 import json
@@ -20,12 +21,10 @@ from ..registry import (load_registry, get_model, models_of_type, refresh_status
                         weights_path)
 from ..video import probe_video, frame_at, recording_start
 from ..selection import crop_box
-from ..detectors import build_detector, VEHICLE_CLASSES
+from ..detectors import build_detector
 from ..reid import build_reid
-from ..plate_detector import build_plate_detector
-from ..ocr import build_ocr
-from ..plate_pipeline import process_car_crops
-from ..pipeline import resolve_reid_name, resolve_model_name, PERSON_ID_START, CAR_ID_START
+from ..appearance import clothing_colors
+from ..pipeline import resolve_reid_name, resolve_model_name, PERSON_ID_START
 
 DATA_DIR = PROJECT_ROOT / "data"
 WORKSPACE_PATH = DATA_DIR / "workspace.json"
@@ -68,14 +67,14 @@ class Workspace:
     def effective_config(self, overrides=None):
         """Defaults + saved last_selection + overrides."""
         user = LAST_SELECTION if LAST_SELECTION.exists() else None
-        return load_config(user, overrides)
+        return load_config(user, overrides, user_managed=False)
 
     def save_config(self, partial):
         """Merge a partial config into config/last_selection.yaml."""
         with self.lock:
             current = load_yaml(LAST_SELECTION) if LAST_SELECTION.exists() else {}
-            from ..config import deep_merge
-            merged = deep_merge(current, partial)
+            from ..config import deep_merge, without_managed
+            merged = deep_merge(current, without_managed(partial))
             save_yaml(LAST_SELECTION, merged)
             return self.effective_config()
 
@@ -204,51 +203,27 @@ class Workspace:
         entry = get_model(registry, name, model_type="detector")
         return self._cached(key, lambda: build_detector(entry, config))
 
-    def get_reid(self, config, domain):
-        """Cached appearance embedder for a domain."""
+    def reid_name(self, config):
+        return resolve_reid_name(load_registry(), config.get("reid", "auto"), "person")
+
+    def get_reid(self, config, domain="person"):
+        """Cached person appearance embedder."""
         registry = load_registry()
-        name = resolve_reid_name(registry, config.get("reid" if domain == "person" else "vehicle_reid", "auto"), domain)
+        name = self.reid_name(config)
         if not name:
             return None
-        size_key = "reid_input_size" if domain == "person" else "vehicle_reid_input_size"
-        key = ("reid", domain, name, config.get("device"), str(config.get(size_key)))
-        entry = get_model(registry, name, "reid", domain)
-        return self._cached(key, lambda: build_reid(entry, config, domain))
-
-    def get_plate_detector(self, config):
-        """Cached plate detector, or None when unavailable."""
-        registry = load_registry()
-        name = resolve_model_name(registry, config.get("plate_detector"), "plate_detector")
-        entry = get_model(registry, name, model_type="plate_detector")
-        if not entry or refresh_status(entry) != "ready":
-            return None
-        key = ("plate_detector", name, config.get("device"), config.get("conf"))
-        return self._cached(key, lambda: build_plate_detector(entry, config))
-
-    def get_ocr(self, config):
-        """Cached OCR engine, or None when unavailable."""
-        registry = load_registry()
-        name = resolve_model_name(registry, config.get("ocr"), "ocr")
-        entry = get_model(registry, name, model_type="ocr")
-        if not entry or refresh_status(entry) != "ready":
-            return None
-        key = ("ocr", name, config.get("paddleocr_mode"))
-        def builder():
-            try:
-                return build_ocr(entry, config)
-            except (ImportError, ValueError):
-                return None
-        return self._cached(key, builder)
+        key = ("reid", name, config.get("device"), str(config.get("reid_input_size")))
+        entry = get_model(registry, name, "reid", "person")
+        return self._cached(key, lambda: build_reid(entry, config, "person"))
 
     # ---------------- targets ----------------
-    def _next_global_id(self, kind):
-        """Allocate a global ID in the person or car range."""
-        start = PERSON_ID_START if kind == "person" else CAR_ID_START
-        existing = [t["global_id"] for t in self.targets if t["kind"] == kind]
-        return max(existing, default=start - 1) + 1
+    def _next_global_id(self, kind="person"):
+        """Allocate the next person ID for a selection."""
+        existing = [t["global_id"] for t in self.targets if t.get("kind", "person") == "person"]
+        return max(existing, default=PERSON_ID_START - 1) + 1
 
     # ---------------- selection detection (one frame, high quality) ----------------
-    SELECT_CLASSES = (0, 2, 3, 5, 7)
+    SELECT_CLASSES = (0,)
 
     def get_select_detector(self, config):
         """High-resolution detector used only for the single frame a user clicks.
@@ -336,7 +311,7 @@ class Workspace:
         the suggested size from geometry: YOLO needs the object to be roughly
         32+ px tall in its input picture.
         """
-        wanted = (lambda cls: cls == 0) if kind == "person" else (lambda cls: cls in VEHICLE_CLASSES)
+        wanted = lambda cls: cls == 0  # noqa: E731
         base = int(camera.get("imgsz") or config.get("imgsz", 640))
         visible = any(wanted(d["cls"]) and _iou(d["box"], box) >= 0.4
                       for d in self.get_detector(dict(config, imgsz=base)).detect(frame))
@@ -349,20 +324,46 @@ class Workspace:
                 return False, size
         return False, 1280
 
-    def select_target(self, camera_id, seconds, x, y, kind, config=None, box=None):
+    def _nearby_views(self, camera, seconds, box, config, offsets=(-1.2, -0.6, 0.6, 1.2)):
+        """Crops of the same person in frames just before/after the click.
+
+        One picture is one pose; a person seen from a slightly different angle
+        in the next camera may not match it. Following the clicked box for a
+        second each way (highest overlap with the box, and only when nobody
+        else overlaps it) gives several poses to start from.
+        """
+        detector = self.get_select_detector(config)
+        views = []
+        for delta in offsets:
+            other, _, _ = frame_at(camera["path"], max(0.0, float(seconds) + delta))
+            if other is None:
+                continue
+            people = [d for d in detector.detect(other) if d["cls"] == 0]
+            best = max(people, key=lambda d: _iou(d["box"], box), default=None)
+            if best is None or _iou(best["box"], box) < 0.3:
+                continue
+            crowded = any(_iou(d["box"], best["box"]) > 0.1 for d in people if d is not best)
+            if crowded:
+                continue
+            views.append(crop_box(other, best["box"]))
+        return views
+
+    def select_target(self, camera_id, seconds, x, y, kind="person", config=None, box=None):
         """Create a target from a click (or a hand-drawn box) on a paused frame.
 
         1. exact frame on screen, high-resolution detection (cached per frame);
         2. if nothing is under the click: zoomed second look around it;
         3. if still nothing: the caller can send a hand-drawn ``box``.
-        Returns the target dict (including the embedding used to seed matching)
-        plus whether the analysis settings would see this object.
+        4. the same person in nearby frames adds more reference pictures.
+        Returns the target dict plus whether the analysis settings would see
+        this person.
         """
+        kind = "person"
         config = config or self.effective_config()
         camera = self.get_camera(camera_id)
         if camera is None:
             raise ValueError("Unknown camera. Upload a video first.")
-        wanted = (lambda cls: cls == 0) if kind == "person" else (lambda cls: cls in VEHICLE_CLASSES)
+        wanted = lambda cls: cls == 0  # noqa: E731
         if box is not None:
             frame, actual_time, frame_index = frame_at(camera["path"], seconds)
             if frame is None:
@@ -372,9 +373,8 @@ class Workspace:
             bx1, bx2 = sorted((max(0.0, min(width - 1.0, bx1)), max(0.0, min(width - 1.0, bx2))))
             by1, by2 = sorted((max(0.0, min(height - 1.0, by1)), max(0.0, min(height - 1.0, by2))))
             if bx2 - bx1 < 8 or by2 - by1 < 8:
-                raise ValueError("The box is too small. Drag a box around the whole person or car.")
-            chosen = {"box": [bx1, by1, bx2, by2], "cls": 0 if kind == "person" else 2,
-                      "class_name": kind, "conf": 1.0}
+                raise ValueError("The box is too small. Drag a box around the whole person.")
+            chosen = {"box": [bx1, by1, bx2, by2], "cls": 0, "class_name": "person", "conf": 1.0}
             how = "drawn"
         else:
             frame, actual_time, frame_index, detections = self.frame_and_detections(camera, seconds, config)
@@ -386,45 +386,35 @@ class Workspace:
                 how = "zoomed"
             if chosen is None:
                 raise ValueError(
-                    f"No {kind} found at that spot, even zoomed in. Use “Draw a box” and drag a box "
-                    f"around the {kind} instead.")
+                    "No person found at that spot, even zoomed in. Use “Draw a box” and drag a box "
+                    "around the person instead.")
 
         box = chosen["box"]
         crop = crop_box(frame, box)
         visible, suggested = self._analysis_visibility(frame, box, kind, config, camera)
-        domain = "person" if kind == "person" else "vehicle"
-        reid = self.get_reid(config, domain)
+        reid = self.get_reid(config)
+        views = self._nearby_views(camera, actual_time, box, config)
         embedding = reid.embed_track([crop]) if reid is not None else None
+        extra = reid.embed(views) if reid is not None and views else []
 
-        plate_text, plate_info = None, {}
-        if kind == "car":
-            car_crops = [{"crop": crop}]
-            plate_detector = self.get_plate_detector(config)
-            ocr = self.get_ocr(config)
-            detector = self.get_select_detector(config)
-            for delta in (-0.4, -0.2, 0.2, 0.4):
-                other, _, _ = frame_at(camera["path"], max(0.0, seconds + delta))
-                if other is None:
-                    continue
-                for d in detector.detect(other):
-                    if d["cls"] in VEHICLE_CLASSES and _iou(d["box"], box) > 0.3:
-                        car_crops.append({"crop": crop_box(other, d["box"])})
-                        break
-            plate_info = process_car_crops(car_crops, plate_detector, ocr, config)
-            if plate_info.get("confident"):
-                plate_text = plate_info["corrected_text"]
-
-        global_id = self._next_global_id(kind)
+        global_id = self._next_global_id()
         target_id = uuid.uuid4().hex[:10]
         thumb_path = THUMB_DIR / f"{target_id}.jpg"
         cv2.imwrite(str(thumb_path), crop)
+        crop_files = [str(thumb_path)]
+        for number, view in enumerate(views, 1):
+            view_path = THUMB_DIR / f"{target_id}_{number}.jpg"
+            cv2.imwrite(str(view_path), view)
+            crop_files.append(str(view_path))
         target = {
-            "id": target_id, "global_id": global_id, "kind": kind,
+            "id": target_id, "global_id": global_id, "kind": "person",
             "camera_id": camera_id, "time": round(float(actual_time), 3),
             "frame_index": frame_index, "box": [round(float(v), 1) for v in box],
             "embedding": embedding.tolist() if embedding is not None else None,
-            "plate": plate_text, "plate_confidence": plate_info.get("confidence", 0.0),
-            "class_name": chosen["class_name"], "conf": round(float(chosen["conf"]), 3),
+            "extra_embeddings": [v.tolist() for v in extra],
+            "reid_model": self.reid_name(config), "crop_files": crop_files, "views": len(crop_files),
+            "upper_color": clothing_colors(crop)[0],
+            "class_name": "person", "conf": round(float(chosen["conf"]), 3),
             "selected_by": how, "analysis_visible": visible, "suggested_imgsz": suggested,
         }
         with self.lock:
@@ -448,17 +438,20 @@ class Workspace:
             target = next((t for t in self.targets if t["id"] == target_id), None)
             if target:
                 (THUMB_DIR / f"{target_id}.jpg").unlink(missing_ok=True)
+                for extra in target.get("crop_files") or []:
+                    Path(extra).unlink(missing_ok=True)
                 self.targets = [t for t in self.targets if t["id"] != target_id]
                 self.save()
         return target is not None
 
     def public_target(self, target):
-        """Target metadata for the UI (without the large embedding array)."""
-        return {key: value for key, value in target.items() if key != "embedding"}
+        """Target metadata for the UI (without the large embedding arrays)."""
+        return {key: value for key, value in target.items()
+                if key not in ("embedding", "extra_embeddings", "negative_embeddings", "crop_files")}
 
 
 def _iou(a, b):
-    """IoU of two boxes, used to follow a clicked car across nearby frames."""
+    """IoU of two boxes, used to follow a clicked person across nearby frames."""
     x1, y1 = max(a[0], b[0]), max(a[1], b[1])
     x2, y2 = min(a[2], b[2]), min(a[3], b[3])
     inter = max(0, x2 - x1) * max(0, y2 - y1)

@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ..config import PROJECT_ROOT
-from ..registry import load_registry, models_of_type, refresh_status
+from ..registry import load_registry, models_of_type, refresh_status, get_model
 from ..video import frame_at
 from .. import model_manager
 from .state import Workspace, THUMB_DIR
@@ -186,8 +186,8 @@ def create_app(workspace=None):
     # ---------------- targets (click-to-track) ----------------
     @app.post("/api/targets")
     def create_target(request: TargetRequest):
-        if request.kind not in ("person", "car"):
-            raise HTTPException(400, "kind must be 'person' or 'car'")
+        if request.kind != "person":
+            raise HTTPException(400, "Only people can be selected (car tracking was removed).")
         try:
             target = workspace.select_target(request.camera_id, request.time,
                                              request.x, request.y, request.kind, box=request.box)
@@ -232,13 +232,35 @@ def create_app(workspace=None):
             return [{"name": e["name"], "status": e["status"],
                      "trained_on": e.get("trained_on"), "notes": e.get("notes", "")}
                     for e in models_of_type(registry, kind, domain)]
+        # Settings has no model menus any more (the app uses the measured best
+        # models, see /api/models-in-use); these lists serve the Compare page,
+        # where models are compared on purpose.
         return {
-            "detector": pack("detector"), "tracker": pack("tracker"),
-            "reid": pack("reid", "person"), "vehicle_reid": pack("reid", "vehicle"),
-            "plate_detector": pack("plate_detector"), "ocr": pack("ocr"),
-            "car_linking": ["plate", "appearance", "plate_then_appearance"],
+            "detector": pack("detector"), "tracker": pack("tracker"), "reid": pack("reid", "person"),
             "crop_selection": ["first", "all", "sharpness", "sharpness_size", "sharpness_size_straightness"],
             "mode": ["benchmark", "inspection"],
+        }
+
+    @app.get("/api/models-in-use")
+    def models_in_use():
+        """Which models the analysis uses and why (shown read-only in Settings)."""
+        from ..pipeline import resolve_reid_name, resolve_model_name
+        registry = load_registry()
+        for entry in registry["models"].values():
+            refresh_status(entry)
+        config = workspace.effective_config()
+        detector = resolve_model_name(registry, config.get("detector"), "detector")
+        reid = resolve_reid_name(registry, config.get("reid", "auto"), "person")
+        reid_entry = get_model(registry, reid, "reid", "person") if reid else None
+        return {
+            "detector": {"name": detector, "imgsz": config.get("imgsz"),
+                         "why": "Finds the most recognisable people on your footage at a speed this laptop "
+                                "sustains (measured against a much larger reference model)."},
+            "reid": {"name": reid, "trained_on": (reid_entry or {}).get("trained_on"),
+                     "thresholds": (reid_entry or {}).get("thresholds"),
+                     "why": "Best at telling different people apart on your footage; its decision "
+                            "thresholds were calibrated on your own cameras."},
+            "tracker": resolve_model_name(registry, config.get("tracker"), "tracker"),
         }
 
     # ---------------- models ----------------

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Multi-Camera Tracker</title>
   <link rel="stylesheet" href="/static/fonts.css?v=2">
-  <link rel="stylesheet" href="/static/tailwind.css?v=6">
+  <link rel="stylesheet" href="/static/tailwind.css?v=7">
 </head>
 <body class="min-h-screen">
 <div class="flex min-h-screen flex-col lg:flex-row">
@@ -85,21 +85,14 @@
     <!-- STEP 2 : SELECT -->
     <section id="panel-select" class="panel hidden">
       <p class="eyebrow">Step 2 · Who to follow · optional</p>
-      <h2 class="mt-1">Click the people and cars you care about</h2>
-      <p class="mt-1 text-sm text-taupe">Play the video, <b>pause</b> on a clear frame, then click directly on a person or car.
-        The app remembers their look (and reads a car's plate) and follows them in every camera.
-        Skip this step to simply track <i>everything</i> that appears.</p>
+      <h2 class="mt-1">Click the people you care about</h2>
+      <p class="mt-1 text-sm text-taupe">Play the video, <b>pause</b> on a clear frame where the person is not hidden
+        behind anyone, then click them. The app keeps several pictures of them (this frame and nearby frames)
+        and follows them in every camera. Skip this step to simply track <i>everyone</i> who appears.</p>
       <div class="card mt-5 flex flex-wrap items-end gap-4">
         <div class="w-56">
           <label class="field-label" for="target-camera">Camera</label>
           <select id="target-camera" class="input"></select>
-        </div>
-        <div>
-          <label class="field-label">I am clicking a…</label>
-          <div class="inline-flex overflow-hidden rounded-lg border border-line" id="mode-toggle">
-            <button data-kind="person" class="kind-btn bg-caramel text-white px-5 py-2 text-sm font-semibold">Person</button>
-            <button data-kind="car" class="kind-btn bg-white text-espresso px-5 py-2 text-sm font-semibold">Car</button>
-          </div>
         </div>
         <p id="click-status" class="mb-2 text-sm text-taupe"></p>
       </div>
@@ -125,23 +118,16 @@
       </div>
       <div class="mt-6 flex justify-between">
         <button class="btn-ghost" data-goto="upload">← Back</button>
-        <button class="btn-primary" data-goto="models">Next: choose models →</button>
+        <button class="btn-primary" data-goto="models">Next: settings →</button>
       </div>
     </section>
 
     <!-- STEP 3 : MODELS -->
     <section id="panel-models" class="panel hidden">
       <p class="eyebrow">Step 3 · Settings</p>
-      <h2 class="mt-1">Choose how the analysis works</h2>
-      <p class="mt-1 text-sm text-taupe">Sensible defaults are pre-selected. Hover any item for a plain-English
-        explanation. Green = ready to use now.</p>
-      <div class="mt-4 flex flex-wrap items-center gap-2">
-        <span class="text-xs uppercase tracking-wide text-taupe">Quick presets:</span>
-        <button class="btn-ghost text-xs tip" data-preset="fast" data-tip="Analyses fewer, smaller frames. Quick first look; may miss small or fast objects.">Fast preview</button>
-        <button class="btn-ghost text-xs tip" data-preset="people_only_fast" data-tip="CPU fast preview for people only. Skips car detection, plate detection, and OCR.">People only · fast CPU</button>
-        <button class="btn-ghost text-xs tip" data-preset="balanced" data-tip="A good middle ground for most footage.">Balanced</button>
-        <button class="btn-ghost text-xs tip" data-preset="accurate" data-tip="Analyses more frames at higher resolution with the bigger models. Slowest but most thorough.">Most accurate</button>
-      </div>
+      <h2 class="mt-1">How the analysis works</h2>
+      <p class="mt-1 text-sm text-taupe">The models are chosen for you: the most accurate ones measured on real
+        footage that still run comfortably on this laptop. Reliable results come first.</p>
       <div id="model-cards" class="mt-5 grid gap-4 md:grid-cols-2"></div>
 
       <details class="mt-6 rounded-xl2 border border-line bg-white p-4">
@@ -159,8 +145,8 @@
     <section id="panel-run" class="panel hidden">
       <p class="eyebrow">Step 4 · Analyse</p>
       <h2 class="mt-1">Run the analysis</h2>
-      <p class="mt-1 text-sm text-taupe">The app analyses your selected object types on CPU and matches them
-        across cameras. The People only preset skips cars and plate reading.</p>
+      <p class="mt-1 text-sm text-taupe">The app finds and follows people in every camera and matches them
+        across cameras. Uncertain matches are kept apart for you to check.</p>
       <div class="card mt-5">
         <div class="mb-4 max-w-xl">
           <label class="field-label" for="analysis-name">Analysis name</label>
@@ -205,7 +191,7 @@
       <p id="research-status" class="mt-3 text-sm text-taupe"></p>
       <div id="summary-cards" class="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4"></div>
 
-      <h3 class="mt-8 text-sm font-semibold">Replay — same colour = same person or car</h3>
+      <h3 class="mt-8 text-sm font-semibold">Replay — same colour = same person</h3>
       <div id="replay-videos" class="mt-3 grid gap-4 md:grid-cols-2"></div>
       <div class="card mt-4 flex flex-wrap items-center gap-4">
         <button id="rp-play" class="btn-primary" title="Play / pause (space bar)">▶ Play</button>
@@ -214,7 +200,7 @@
         <label class="flex items-center gap-2 text-sm">Speed
           <select id="rp-speed" class="input w-20"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>
         </label>
-        <label class="tip flex items-center gap-2 text-sm" data-tip="Draw a short path behind each tracked person or car so you can see where they moved.">
+        <label class="tip flex items-center gap-2 text-sm" data-tip="Draw a short path behind each tracked person so you can see where they moved.">
           <input id="trails-toggle" type="checkbox" class="accent-caramel"> Trails
         </label>
         <input id="trail-length" type="number" value="3" min="1" max="30" class="input w-16" title="Trail seconds">
@@ -241,8 +227,8 @@
       <div class="card mt-3">
         <p class="text-xs text-taupe">Use a careful analysis (e.g. bigger detector, more frames per second) and a short
           window such as 2 minutes. Each track starts with the ID this analysis gave it. Give the same label to every track of
-          the same real person or car, a different label to split a wrong merge, and <b>-</b> for something that is not a
-          person or car. Saved sets appear in Compare, where every option is then scored for accuracy.</p>
+          the same real person, a different label to split a wrong merge, and <b>-</b> for something that is not a
+          person. Saved sets appear in Compare, where every option is then scored for accuracy.</p>
         <div class="mt-3 flex flex-wrap items-end gap-3">
           <div><label class="field-label">From (seconds)</label><input id="gt-start" type="number" value="0" min="0" class="input" style="width:8rem"></div>
           <div><label class="field-label">To (seconds)</label><input id="gt-end" type="number" value="120" min="1" class="input" style="width:8rem"></div>
@@ -271,14 +257,11 @@
           <div>
             <label class="field-label tip" data-tip="The single part of the system to swap between runs. Everything else stays identical so the comparison is fair.">What do you want to compare? ⓘ</label>
             <select id="cmp-vary" class="input">
-              <option value="detector">Detector (find people & cars)</option>
+              <option value="detector">Detector (find people)</option>
               <option value="reid">Person recognition</option>
               <option value="tracker">Motion tracker</option>
-              <option value="ocr">Plate reader</option>
               <option value="process_fps">Frames per second</option>
               <option value="imgsz">Detector picture size</option>
-              <option value="vehicle_reid">Car recognition</option>
-              <option value="plate_detector">Plate finder</option>
               <option value="device">Compute device (auto vs processor only…)</option>
               <option value="decode_strategy">Frame sampling (keyframes vs exact)</option>
               <option value="person_id_timing">When person IDs are decided</option>
@@ -331,9 +314,9 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=14"></script>
   <script src="/static/player.js?v=3"></script>
-  <script src="/static/investigate.js?v=6"></script>
+  <script src="/static/investigate.js?v=7"></script>
   <script src="/static/experimental.js?v=1"></script>
 </body>
 </html>

@@ -1,10 +1,15 @@
 # multicam_tracker
 
-A local, offline research toolkit that detects, tracks and re-identifies people
-and cars across several camera videos, and reads licence plates. You select
-targets by **clicking them in a paused video** (no reference images needed);
-the clicked person or car keeps one global ID across all cameras. Cars are
-linked by plate text when readable and by vehicle appearance otherwise.
+A local, offline research toolkit that detects, tracks and re-identifies
+**people** across several camera videos. You select a person by **clicking them
+in a paused video** (no reference images needed); they keep one global ID
+across all cameras, and the results show only what the app is confident about,
+with uncertain sightings kept apart for a human to check.
+
+Accuracy comes first: the models are the most accurate ones *measured on real
+footage* that still run comfortably on an ordinary laptop, and every accuracy
+decision is recorded with its numbers in [docs/ACCURACY_LOG.md](docs/ACCURACY_LOG.md).
+(Car and number-plate tracking were removed on 2026-11-12 to focus on people.)
 
 Everything runs on your machine through a browser UI served by a FastAPI app.
 Inference uses **ONNX Runtime or OpenVINO + OpenCV + NumPy — no PyTorch is
@@ -32,8 +37,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Optional extras (not needed to run): `requirements-paddle.txt` (native
-PaddleOCR), `requirements-openvino.txt` (NNCF, to make INT8 models with
+Optional extras (not needed to run): `requirements-openvino.txt` (NNCF, to make INT8 models with
 `tools/quantize_models.py`), and
 `requirements-training.txt` (PyTorch/Ultralytics, only for the training and
 export scripts).
@@ -47,11 +51,10 @@ python app.py
 Open http://127.0.0.1:8000 (use `--port` to change). Then in the browser:
 
 1. **Cameras** — upload one video per camera.
-2. **Select Targets** — pick a camera, play, **pause** on a clear frame, choose
-   Person or Car mode, and click the object. Repeat for every person/car you
-   care about. Each click creates a target with a global ID (and a plate read
-   for cars).
-3. **Tune & Run** — adjust models/thresholds, press *Start tracking run*.
+2. **Who to follow** — pick a camera, play, **pause** on a clear frame and
+   click the person. Repeat for every person you care about. Each click creates
+   a target with a global ID and several pictures of them.
+3. **Settings / Analyse** — the models are fixed (measured best); press *Start*.
 4. **Replay** — load the run: multi-camera grid on one timeline, boxes coloured
    by global ID, trails toggle, ID filter, identity table, graphs and summary.
 5. **Models** — see weight statuses, download missing weights, add your own.
@@ -143,75 +146,82 @@ appearance.
 
 ## How click-to-track works
 
-A click is mapped to the detector box under the cursor on that frame. The crop
-is embedded with the person (or vehicle) Re-ID model and stored as a *seeded*
-gallery entry with a new global ID. During a run the galleries start from your
-clicks, so matching assigns your selected objects the same ID in every camera;
-other objects get new IDs. For cars the click also attempts a plate read (the
-clicked crop plus a few nearby frames); a confident plate becomes the primary
-cross-camera evidence.
+A click is mapped to the detector box under the cursor on that frame (high
+resolution, with a zoomed second look in crowds, or a hand-drawn box). The app
+also follows that box one second before and after the click and keeps up to
+four extra pictures of the person (only when nobody overlaps them), so the
+person starts with several poses. All of them become **anchors**: reference
+pictures that are never thrown away. During a run they are re-embedded with the
+run's own Re-ID model, so a selection made with another model still works.
 
-## Model management
+## How identities are decided (accuracy rules)
+
+1. **Clean pictures only.** A crop is used to describe a person only if no other
+   person's box overlaps it and it is not cut by the picture edge.
+2. **Enough evidence.** A track is decided once it has at least 3 clean pictures
+   and the person is at least 100 px tall; otherwise it waits until it ends and
+   can never be a confident link.
+3. **Three levels.** `strong` (distance below the model's calibrated strict
+   threshold, clearly closer than any different-looking person, no clothing
+   clash), `possible` (below the possible threshold: shown as "Is this the same
+   person?" for a human), or `new`. Only strong links teach an identity new
+   views, so one wrong guess cannot snowball.
+4. **Common sense.** One person cannot have two tracks in one camera; a person
+   being seen right now in another camera only takes strong links; warm vs cool
+   clothing colours never give a strong link; pictures a reviewer rejected act
+   as "not this person" examples.
+5. **Swap check.** The selected people's tracks are re-checked about once a
+   second. If the picture stops looking like them twice in a row (the in-camera
+   tracker jumped to someone else in a crowd), the track is cut there and the
+   new part gets its own decision.
+6. **Honest results.** The journey, smooth player, live view and exports use
+   only confident or reviewer-confirmed sightings.
+
+## Models
+
+There is no model menu: the app uses the models that measured best (see
+[docs/ACCURACY_LOG.md](docs/ACCURACY_LOG.md) and `comparisons/*.json`).
+
+| Role | Model | Why |
+|---|---|---|
+| Find people | YOLO11m at 960 px | finds ~94% of recognisable people (>= 100 px) vs 65% for YOLO11n at 640 px |
+| Follow in one camera | ByteTrack + appearance swap check | motion tracking; appearance re-checks catch swaps |
+| Recognise across cameras | Intel person-reidentification-retail-0277 | best separation of different people on our footage (d′ 10.8 vs 6.8 for the old osnet_x0_25); thresholds calibrated on our own cameras |
 
 `models/registry.yaml` records every model with weight source, trained-on
-dataset, licence and an honest status: `ready`, `needs_training`,
-`bootstrap_synthetic`, `weights_missing`, `not_installed`.
+dataset, licence and status. The Compare page can still put models side by
+side for research.
 
 ```
 python manage_models.py list
-python manage_models.py download --all
-python manage_models.py download --model osnet_x0_25
-python manage_models.py add --type detector --name my_yolo --weights best.onnx
-python manage_models.py add --type reid --domain vehicle --name my_reid --arch osnet_x0_5 --weights m.onnx --trained-on veri776
 python manage_models.py verify
+python manage_models.py add --type reid --name my_reid --arch osnet_ain_x1_0 --weights m.onnx --trained-on my_cameras
 ```
 
-Added models appear automatically in the web UI, the interactive menu and
-`compare.py`. `verify` loads each ready model and runs one dummy inference.
+### Measuring and calibrating on your own footage
 
-### Current weight status (verified with `manage_models.py verify`: 11 OK, 0 FAIL)
+```
+python tools/detector_benchmark.py             # detectors vs a YOLO11x@1280 "teacher"
+python tools/make_tracklets.py --name first_try   # clean single-person tracklets -> datasets/ (git-ignored)
+python tools/reid_benchmark.py --tracklets datasets/tracklets/first_try
+```
 
-| Model | Type | Status | Trained on | Params |
-|---|---|---|---|---|
-| yolo11n | detector | ready | COCO | 2,616,274 |
-| yolo11s | detector | ready | COCO | 9,443,787 |
-| bytetrack / ocsort | tracker | ready | motion only | 0 |
-| osnet_x0_25 | person Re-ID | ready | MSMT17 | 208,393 |
-| osnet_x0_25_vehicle | vehicle Re-ID | ready (cross-domain) | MSMT17 (person) | 208,393 |
-| histogram_person / histogram_vehicle | Re-ID baseline | ready | none (classical) | 0 |
-| plate_yolov8n | plate detector | ready | plates | 3,005,843 |
-| paddleocr (PP-OCR via RapidOCR) | OCR | ready | PP-OCR general | - |
-| seg_cnn | OCR baseline | ready | none (classical) | 0 |
-| yolov8n/s/m/l/x, yolo11m/l/x | detector | weights_missing | COCO | - |
-| other OSNet / LightMBN / mobilenetv2 / shufflenetv2 / resnet18 | Re-ID | weights_missing / needs_training | see registry | - |
-| vehicle_reid_0001, clip_vehicleid | vehicle Re-ID | weights_missing | see registry | - |
-| plate_yolo11n/s, crnn | plate / OCR | weights_missing | train yourself | - |
-
-The vehicle appearance model is a **person-trained** OSNet reused cross-domain;
-it is flagged as such in every table and is only a fallback — plate text is the
-primary car evidence. `histogram_*` and `seg_cnn` are classical no-weights
-baselines for exercising the pipeline, not accuracy references.
+`training/export_osnet.py` turns an OSNet checkpoint (the author's public ones
+or our own fine-tuned ones) into ONNX for the app; `training/osnet/` holds the
+MIT-licensed OSNet architecture used for training.
 
 ## Datasets
 
-- **Market-1501** (person Re-ID training): standard academic dataset; obtain
-  from its authors and read its terms. Used by `train_reid.py --domain person`.
-- **VeRi-776** (vehicle Re-ID): released by its authors on request for
-  non-commercial use. Request it yourself at vehiclereid.github.io/VeRi and read
-  the terms before sharing. Do not redistribute. `train_reid.py --domain vehicle`
-  implements its query/gallery protocol (same-camera gallery ignored).
-- **Plate detection**: Open Images V7 "Vehicle registration plate" class,
-  Roboflow Universe, Kaggle. Check each licence; plates from your own country
-  work better. Fine-tune with `train_plate_detector.py`.
-- **OCR training**: your real labelled plate crops, or
-  `python make_synthetic_plates.py --out data/synthetic_plates --count 2000`
-  then `train_crnn.py` / `train_char_cnn.py`. Synthetic-only weights must be
-  marked `bootstrap_synthetic` and never used for accuracy claims.
+- **Your own footage** (main source from now on): `tools/make_tracklets.py`
+  cuts clean single-person tracklets; you link tracklets of the same person
+  across cameras to make a training set. It is footage of real people: keep it
+  local (git-ignored), get the footage owner's permission, and respect the
+  Uganda Data Protection and Privacy Act 2019.
+- **Market-1501 / MSMT17** (public person Re-ID): obtain from their authors and
+  read their terms. The public OSNet weights we use were trained on MSMT17.
 
-Training is slow on CPU: use a free GPU (Colab / Kaggle), export to ONNX, and
-bring weights back with `manage_models.py add`. Training scripts were **not**
-run on this machine (PyTorch blocked); only their `--help`/guard paths were
-checked here.
+Training needs an NVIDIA GPU (free: Google Colab or Kaggle). The trained
+weights are exported to ONNX and run here on the iGPU/CPU like any other model.
 
 ## Running modes
 
@@ -235,7 +245,7 @@ Stages and where they run:
 | Detector | iGPU via OpenVINO (`device: auto`), else CPU ONNX Runtime | 2 calls in flight on the iGPU; OpenVINO `LATENCY` mode (the `THROUGHPUT` hint was ~100x slower on this driver). |
 | Motion gate | analysis thread decision | Skips the detector for a camera with nobody tracked and an unchanging picture; keep-alive detection every 2 s. |
 | Tracking, crop keeping | one analysis thread, global timestamp order | Light work only. People stop collecting crops once identified. |
-| Re-ID, plate detection, OCR | one background worker | Crops of all ready tracks are embedded in one call; OSNet's fixed batch of 16 is re-declared flexible (3 crops cost 3, not 16). |
+| Re-ID (and swap checks) | one background worker | Crops of all ready tracks are embedded in one call; OSNet's fixed batch of 16 is re-declared flexible (3 crops cost 3, not 16). |
 | CSV, embeddings, thumbnails, progress.json | one background writer | `system.csv` and `progress.json` are written during the run. |
 
 Measured on 7 cameras x 30 s of 1080p60 footage, `first try` settings (5 fps,
@@ -283,7 +293,7 @@ For those, the app automatically decodes every frame (iGPU) as before.
 
 #### Reproducible results
 
-Re-ID and plate reading run on a background worker. Each result is applied at
+Re-ID runs on a background worker. Each result is applied at
 a fixed analysis step (`reid_apply_lag_frames`, default 30), waiting if it is
 not ready. The same video and settings therefore give the same identities on
 every run, whatever the device speed. That is essential when runs are compared.
@@ -302,16 +312,15 @@ a `queued` state.
 1. Run a careful reference analysis on a short stretch of footage.
 2. In Results, use **Check & correct IDs**. Choose a window (e.g. 2 minutes).
    Every track starts with the ID the app gave it; only fix the mistakes (same
-   label = same real person, `-` = not a person or car). Saving writes
+   label = same real person, `-` = not a person). Saving writes
    `ground_truth/<name>/`.
 3. In Compare, choose that set under *Score accuracy against*. Every option
    gets IDF1, detection recall and the wrong-link rate next to its speed, and
    the best speed/accuracy trade-offs are marked. Runs at other frame rates are
    lined up with the reference frames by timestamp.
 
-Compare can vary: detector, person Re-ID, car Re-ID, plate finder, plate
-reader, tracker, frames per second, detector picture size, compute device,
-frame sampling, ID timing and the motion gate.
+Compare can vary: detector, person Re-ID, tracker, frames per second, detector
+picture size, compute device, frame sampling, ID timing and the motion gate.
 
 **Matching thresholds are model-specific.** With `osnet_x0_25`, two unrelated
 crops scored a cosine distance of about 0.29, which is below the default
@@ -334,20 +343,15 @@ training first*. Ladders available on an ordinary laptop without PyTorch:
   (needs `pip install -r requirements-openvino.txt`). It calibrates on frames
   from your own videos, checks the INT8 output against the original
   (`models/int8_report.json`), and registers the result.
-- No vehicle Re-ID trained on vehicles is available without PyTorch:
-  `vehicle_reid_0001` is published as source weights that need conversion
-  elsewhere. Plate text stays the primary car evidence.
-
-The `Fast preview` preset samples 5 frames/second at 480px. `People only · fast
-CPU` detects only people and skips vehicle Re-ID, plate detection and OCR.
-Model settings set to `auto` (tracker, plate detector, OCR) now resolve to the
-best ready model; previously `auto` silently disabled the plate stage.
+- INT8 is not used for the detector any more: on our footage it lowered
+  precision from 0.94 to 0.83 and was not faster on the iGPU
+  (`comparisons/detectors.json`).
 
 ## Logs and metrics
 
 Each run writes `runs/<name>/`: `manifest.json`, `frames.csv`, `system.csv`,
-`tracks.csv`, `identities.csv`, `plates.csv`, `track_embeddings.csv`,
-`jobs.csv` (one row per background Re-ID/plate job), `progress.json` (live
+`tracks.csv`, `identities.csv` (with link level and reason), `track_embeddings.csv`,
+`jobs.csv` (one row per background Re-ID job, swap check or split), `progress.json` (live
 state, updated every second), `crops/` (if `save_crops`), `summary.json`.
 `summary.json` carries wall time, process CPU time, frames
 read/processed/skipped/motion-gated, throughput, `timeline_speed` (media
@@ -357,8 +361,7 @@ the device each model ran on, whether hardware decoding was active, plus model
 provenance (sha256 + weight source).
 
 Stage columns in `frames.csv`: `decode` and `preprocess` run in the camera
-reader threads, `detect` in detector workers, and `person_reid`,
-`vehicle_reid`, `plate_detect` and `ocr` on the background worker (logged on the
+reader threads, `detect` in detector workers, and `person_reid` on the background worker (logged on the
 frame where their results were applied). These run in parallel, so do not add
 them up. The serial path is `queue_wait + track + crop_score + matching +
 logging`. `decode` includes the skipped-frame grabs.
@@ -375,10 +378,9 @@ Results open on the **Investigation** tab, written for security staff:
   crop, next to the best match found in every camera with its confidence. A
   clear warning appears if the selection was never matched.
 - **Everyone found:** filter by camera, time window, number of cameras,
-  approximate top / trousers colour (car colour for vehicles), plate text
-  (partial and look-alike tolerant), uncertain matches only, or your
+  approximate top / trousers colour, uncertain matches only, or your
   selections only.
-- **Case view for one person or car:** presence timeline per camera (hatched =
+- **Case view for one person:** presence timeline per camera (hatched =
   uncertain), route with time in each camera, every sighting with how it was
   matched, **Confirm / Not this person** (if chosen before the analysis:
   *Let me confirm or reject matches*), **More like this** (search every
@@ -410,8 +412,8 @@ The large frame-by-frame replay and performance charts moved to the
 
 In the web app (Research & performance tab) or `python view.py`. Reads logs only, runs no
 models. Shared timeline with play/pause/speed/seek; boxes coloured by global ID
-(same colour across cameras = same identity); labels show only the global ID
-plus plate text; trails tick box + length; "only IDs" filter; identity table;
+(same colour across cameras = same identity); labels show only the global ID;
+trails tick box + length; "only IDs" filter; identity table;
 FPS/latency/CPU/RAM/active-tracks/gallery graphs sharing the timeline; stacked
 stage-time bar; summary table. Frames are decoded server-side so **any codec**
 works, not just browser-playable H.264.
@@ -420,17 +422,17 @@ works, not just browser-playable H.264.
 
 The Results step is written for non-specialists:
 
-- **Story cards**: one card per person/car with a photo crop and a plain sentence
+- **Story cards**: one card per person with a photo crop and a plain sentence
   ("Person #3 was seen in Front door and Car park from 4.2s to 18.0s, matched by
   how they look. This is one of the people you clicked.").
-- **Worth a human check**: uncertain cross-camera matches and low-confidence
-  plate reads are listed so a person can verify them.
+- **Worth a human check**: uncertain cross-camera matches are listed so a
+  person can verify them.
 - **Recipe card**: exactly which models and settings produced the run.
 - **Charts**: CPU, memory, per-frame time, objects on screen and "where the time
   went", each downloadable as PNG; plus report CSV and summary JSON downloads.
 
 The **Compare** step answers "which model is better for my footage?": pick one
-component (detector / person recognition / tracker / plate reader / frame rate),
+component (detector / person recognition / tracker / frame rate),
 tick 2+ options, and the app re-analyses the same videos once per option, then
 shows a side-by-side table and a plain-words recommendation. You can also compare
 any two finished analyses directly. Quick presets (Fast preview / Balanced /
@@ -442,14 +444,12 @@ Optional. Formats (examples in `ground_truth/`):
 
 - `objects.csv`: `camera_id,frame_index,global_id,class,x,y,w,h` (original frame
   indices, pixel boxes; same global_id across cameras for the same object).
-- `plates.csv`: `global_id,plate_text` (omit cars whose plate is never legible).
 
 Label by watching each video and recording boxes on the processed frames.
 `evaluate.py` reports detection precision/recall @IoU0.5, per-camera
-MOTA/IDF1/ID-switches, cross-camera IDF1 and correct/false link rates (people
-and cars, cars split by matched_by), plate exact-match/CER/unreadable rate and a
-look-alike confusion table, and a match-threshold sweep (re-runs linking offline
-from `track_embeddings.csv`). Without ground truth it reports descriptive
+MOTA/IDF1/ID-switches, cross-camera IDF1 and correct/false link rates, and a
+match-threshold sweep with link precision, recall and F1 (re-runs linking
+offline from `track_embeddings.csv`). Without ground truth it reports descriptive
 identity statistics only.
 
 ## Comparing
@@ -462,16 +462,13 @@ failed rows rather than crashing; untrained weights are flagged in every table.
 
 ## Known difficulties
 
-- Look-alike characters S/5, 0/O, I/1, 8/B, 2/Z (measured by the confusion table).
-- Blur/motion at speed, low light, headlights, glare, angled/dirty plates, small
-  or distant objects, similar clothing, and colour/lighting differences between
-  cameras.
-- Same make/model/colour cars look nearly identical to a Re-ID model, and one
-  car looks different front/side/rear — hence plate-first, appearance-fallback.
-- The default PP-OCR is general text OCR, not plate-specialised; plate accuracy
-  on real footage is limited. Train a plate-specific CRNN for better results.
-- The cross-domain vehicle appearance baseline is weaker than a true
-  vehicle-Re-ID model.
+- Crowds: people overlap, so in-camera trackers can swap them. Mitigated by
+  clean-crop rules and the swap check, not eliminated.
+- Similar clothing (uniforms, school wear) and lighting differences between
+  cameras make people look alike or unlike. Public Re-ID models were trained on
+  other countries' cameras; fine-tuning on our own footage is the planned fix.
+- Small, distant, blurred or low-light people cannot be recognised reliably;
+  they are never given a confident cross-camera link.
 
 ## Decisions
 
@@ -485,8 +482,10 @@ failed rows rather than crashing; untrained weights are flagged in every table.
 - **Browser UI via FastAPI** replaces CLI-only/Streamlit/PySide6 surfaces; the
   CLI mirrors it. The replay viewer decodes frames server-side for codec
   independence.
-- **Global ID ranges**: people start at 1, cars at 1,000,000, so the two
-  galleries never collide.
+- **People only** (2026-11-12): car and plate tracking were removed so all
+  effort goes into following a person reliably.
+- **Accuracy over speed**: models are chosen by measured accuracy on real
+  footage among those that run comfortably on the laptop; there is no model menu.
 - Trackers (ByteTrack, OC-SORT-style) are pure NumPy/SciPy re-implementations
   because BoxMOT requires PyTorch.
 - YOLOv8 COCO ONNX weights were not obtainable offline here; YOLO11n/s are the
@@ -494,23 +493,12 @@ failed rows rather than crashing; untrained weights are flagged in every table.
 
 ## Verified results (from actual runs on this machine)
 
-- `manage_models.py verify`: 11 OK, 0 FAIL (parameter counts in the table above).
-- `pytest`: 37 passed.
-- `run.py --self-test`: 80 frames processed, 4 global IDs; person cross-camera
-  link, car linked by plate, and plate-less car linked by appearance all PASS.
-- `evaluate.py` on synthetic ground truth: detection precision/recall > 0.9,
-  cross-camera correct-link rate 1.0 for people and cars.
-- `compare.py tracker_comparison` on a 3 s clip: bytetrack 7.32 fps / 69.4 ms
-  mean latency; ocsort 5.25 fps / 95.6 ms.
-- Real-image smoke test: YOLO11n on the Ultralytics sample bus image detected
-  4 persons + 1 bus; a click-seeded run kept the clicked person at ID 1
-  (match distance 0.0037).
-
-Not verified here: full Re-ID/OCR/plate training (PyTorch blocked), real-world
-plate accuracy, and multi-camera footage from actual separate cameras (the
-smoke tests use one clip and synthetic two-camera video).
+See [docs/ACCURACY_LOG.md](docs/ACCURACY_LOG.md) for the accuracy measurements
+on real footage. Test suite: `pytest` (47 tests), `run.py --self-test`
+(synthetic two-camera scene: the person in both cameras keeps one ID, the two
+others never share it).
 
 ## Licences
 
 See THIRD_PARTY.md. Note Ultralytics YOLO is AGPL-3.0; OSNet is MIT; ONNX
-Runtime is MIT; OpenCV is Apache-2.0; PP-OCR/RapidOCR are Apache-2.0.
+Runtime is MIT; OpenCV is Apache-2.0; Intel Open Model Zoo models are Apache-2.0.

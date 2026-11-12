@@ -83,12 +83,14 @@ models:
     weights: models/detectors/yolo11l.onnx
     trained_on: COCO
     licence: AGPL-3.0 (Ultralytics); ONNX export by unileon-robotics
-    status: weights_missing
+    status: ready
     params: null
     notes: 'Large detector: heavy on a laptop; accuracy reference only.'
     url: https://huggingface.co/unileon-robotics/YOLO11-ONNX
     download_url: https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/dynamic/yolo11l.onnx
     category: download
+    sha256: 1195baa404c4f07745f563d52938d567a59691f0e994572238211aa2e1b561a3
+    size_mb: 102.58
   yolo11x:
     name: yolo11x
     type: detector
@@ -97,12 +99,14 @@ models:
     weights: models/detectors/yolo11x.onnx
     trained_on: COCO
     licence: AGPL-3.0 (Ultralytics); ONNX export by unileon-robotics
-    status: weights_missing
+    status: ready
     params: null
     notes: 'Extra-large detector: very heavy on a laptop; accuracy reference only.'
     url: https://huggingface.co/unileon-robotics/YOLO11-ONNX
     download_url: https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/dynamic/yolo11x.onnx
     category: download
+    sha256: 9406b405d672b52ce4e3f4a7e7d699199db5f740e5a8a83cfe6b3bb22987c44c
+    size_mb: 229.06
   bytetrack:
     name: bytetrack
     type: tracker
@@ -145,6 +149,13 @@ models:
     sha256: e78604f4ccda49b8f41cd0f8f7303800ce75d2361895ebb0729513c1bf53d277
     size_mb: 0.91
     category: download
+    thresholds:
+      strict: 0.21
+      possible: 0.27
+      switch: 0.24
+      margin: 0.049
+      source: tools/reid_benchmark.py on first_try
+      dprime: 6.832
   histogram_person:
     name: histogram_person
     type: reid
@@ -159,19 +170,6 @@ models:
     notes: No-weights classical baseline. NOT a learned Re-ID model; for exercising
       the pipeline only.
     category: builtin
-  osnet_x1_0:
-    name: osnet_x1_0
-    type: reid
-    domain: person
-    architecture: osnet_x1_0
-    backend: onnx
-    weights: null
-    trained_on: MSMT17 (if obtained)
-    licence: MIT
-    status: weights_missing
-    params: null
-    notes: Export an OSNet Re-ID model to ONNX on a torch machine, then add.
-    category: export_elsewhere
   osnet_x0_75:
     name: osnet_x0_75
     type: reid
@@ -190,32 +188,6 @@ models:
     type: reid
     domain: person
     architecture: osnet_x0_5
-    backend: onnx
-    weights: null
-    trained_on: unknown
-    licence: MIT
-    status: weights_missing
-    params: null
-    notes: Export+add.
-    category: export_elsewhere
-  osnet_ibn_x1_0:
-    name: osnet_ibn_x1_0
-    type: reid
-    domain: person
-    architecture: osnet_ibn_x1_0
-    backend: onnx
-    weights: null
-    trained_on: unknown
-    licence: MIT
-    status: weights_missing
-    params: null
-    notes: Export+add.
-    category: export_elsewhere
-  osnet_ain_x1_0:
-    name: osnet_ain_x1_0
-    type: reid
-    domain: person
-    architecture: osnet_ain_x1_0
     backend: onnx
     weights: null
     trained_on: unknown
@@ -316,278 +288,6 @@ models:
     params: null
     notes: Train with train_reid.py, export, add.
     category: train
-  osnet_x0_25_vehicle:
-    name: osnet_x0_25_vehicle
-    type: reid
-    domain: vehicle
-    architecture: osnet_x0_25
-    backend: onnx
-    weights: models/reid/osnet_x0_25_msmt17.onnx
-    url: https://huggingface.co/anriha/osnet_x0_25_msmt17
-    download_url: https://huggingface.co/anriha/osnet_x0_25_msmt17/resolve/main/osnet_x0_25_msmt17.onnx
-    trained_on: MSMT17 (person) - cross-domain baseline for vehicles
-    licence: MIT
-    status: ready
-    params: 208393
-    notes: Person-trained OSNet reused as a vehicle-appearance baseline. Cross-domain,
-      NOT vehicle-Re-ID-trained; flagged in every table. Plate text remains the primary
-      car evidence.
-    sha256: e78604f4ccda49b8f41cd0f8f7303800ce75d2361895ebb0729513c1bf53d277
-    size_mb: 0.91
-    category: download
-  histogram_vehicle:
-    name: histogram_vehicle
-    type: reid
-    domain: vehicle
-    architecture: hsv_histogram
-    backend: histogram
-    weights: null
-    trained_on: none (classical descriptor)
-    licence: MIT
-    status: ready
-    params: 0
-    notes: No-weights classical baseline for vehicles.
-    category: builtin
-  vehicle_reid_0001:
-    name: vehicle_reid_0001
-    type: reid
-    domain: vehicle
-    architecture: omz_vehicle_reid
-    backend: openvino_ir
-    weights: null
-    trained_on: VeRi-776 + others (Intel Open Model Zoo)
-    licence: Apache-2.0
-    status: weights_missing
-    params: null
-    notes: 'Intel OMZ ''public'' model: published as source weights that need omz_converter
-      (PyTorch) on another machine; convert to OpenVINO IR, then add with manage_models.py.'
-    url: https://docs.openvino.ai/2023.3/omz_models_model_vehicle_reid_0001.html
-    input_format: bgr255
-    category: export_elsewhere
-    sha256: d7b79aeba40e0eb6a824ce24220a08fccaf1618ede96a676ed9bc7c61a31b8d1
-    size_mb: 0.0
-  mobilenetv2_vehicle:
-    name: mobilenetv2_vehicle
-    type: reid
-    domain: vehicle
-    architecture: mobilenetv2
-    backend: onnx
-    weights: null
-    trained_on: ImageNet only
-    licence: BSD
-    status: weights_missing
-    params: null
-    notes: Train with train_reid.py --domain vehicle (VeRi-776), export, add.
-    category: train
-  shufflenetv2_vehicle:
-    name: shufflenetv2_vehicle
-    type: reid
-    domain: vehicle
-    architecture: shufflenetv2
-    backend: onnx
-    weights: null
-    trained_on: ImageNet only
-    licence: BSD
-    status: weights_missing
-    params: null
-    notes: Train --domain vehicle, export, add.
-    category: train
-  resnet18_vehicle:
-    name: resnet18_vehicle
-    type: reid
-    domain: vehicle
-    architecture: resnet18
-    backend: onnx
-    weights: null
-    trained_on: ImageNet only
-    licence: BSD
-    status: weights_missing
-    params: null
-    notes: Train --domain vehicle, export, add.
-    category: train
-  osnet_x0_5_vehicle:
-    name: osnet_x0_5_vehicle
-    type: reid
-    domain: vehicle
-    architecture: osnet_x0_5
-    backend: onnx
-    weights: null
-    trained_on: unknown
-    licence: MIT
-    status: weights_missing
-    params: null
-    notes: Train --domain vehicle, export, add.
-    category: train
-  plate_yolov8n:
-    name: plate_yolov8n
-    type: plate_detector
-    architecture: yolov8n
-    backend: onnx
-    weights: models/plates/plate_yolov8n.onnx
-    url: https://huggingface.co/ml-debi/yolov8-license-plate-detection
-    download_url: https://huggingface.co/ml-debi/yolov8-license-plate-detection/resolve/main/best.onnx
-    trained_on: licence plates (single class)
-    licence: check repo (ml-debi/yolov8-license-plate-detection)
-    status: ready
-    params: 3005843
-    notes: YOLOv8n fine-tuned on plates. Default plate detector.
-    sha256: 85d236280a1301ad98907947d284951dd2b20c23a6786ff50f7e6a8ec515bd50
-    size_mb: 12.24
-    category: download
-  plate_yolo11n:
-    name: plate_yolo11n
-    type: plate_detector
-    architecture: yolo11n
-    backend: onnx
-    weights: null
-    trained_on: plates
-    licence: AGPL-3.0
-    status: weights_missing
-    params: null
-    notes: Train with train_plate_detector.py (default yolo11n), export to ONNX, add.
-    category: train
-  plate_yolo11s:
-    name: plate_yolo11s
-    type: plate_detector
-    architecture: yolo11s
-    backend: onnx
-    weights: null
-    trained_on: plates
-    licence: AGPL-3.0
-    status: weights_missing
-    params: null
-    notes: Train with train_plate_detector.py, export, add.
-    category: train
-  paddleocr:
-    name: paddleocr
-    type: ocr
-    engine: paddleocr
-    backend: rapidocr_onnx
-    weights: null
-    trained_on: PP-OCR (general text)
-    licence: Apache-2.0
-    status: ready
-    params: null
-    notes: PP-OCR mobile models via RapidOCR / ONNX Runtime. General OCR, not plate-specialised;
-      accuracy on plates is limited. Default OCR.
-    category: builtin
-  seg_cnn:
-    name: seg_cnn
-    type: ocr
-    engine: seg_cnn
-    backend: builtin
-    weights: null
-    trained_on: none (classical template matching)
-    licence: MIT
-    status: ready
-    params: 0
-    notes: Classical segmentation + font-template matching. Weak baseline; logs segments
-      found vs expected.
-    category: builtin
-  crnn:
-    name: crnn
-    type: ocr
-    engine: crnn
-    backend: onnx
-    weights: null
-    trained_on: synthetic/real plates (train yourself)
-    licence: MIT
-    status: weights_missing
-    params: null
-    notes: CNN+RNN+CTC. Train with train_crnn.py on a torch machine (or make_synthetic_plates.py
-      data), export to ONNX, add.
-    category: train
-  osnet_x1_0_vehicle:
-    name: osnet_x1_0_vehicle
-    type: reid
-    domain: vehicle
-    architecture: osnet_x1_0
-    backend: onnx
-    weights: null
-    trained_on: unknown
-    licence: MIT
-    status: needs_training
-    params: null
-    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
-    category: train
-  osnet_x0_75_vehicle:
-    name: osnet_x0_75_vehicle
-    type: reid
-    domain: vehicle
-    architecture: osnet_x0_75
-    backend: onnx
-    weights: null
-    trained_on: unknown
-    licence: MIT
-    status: needs_training
-    params: null
-    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
-    category: train
-  osnet_ibn_x1_0_vehicle:
-    name: osnet_ibn_x1_0_vehicle
-    type: reid
-    domain: vehicle
-    architecture: osnet_ibn_x1_0
-    backend: onnx
-    weights: null
-    trained_on: unknown
-    licence: MIT
-    status: needs_training
-    params: null
-    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
-    category: train
-  osnet_ain_x1_0_vehicle:
-    name: osnet_ain_x1_0_vehicle
-    type: reid
-    domain: vehicle
-    architecture: osnet_ain_x1_0
-    backend: onnx
-    weights: null
-    trained_on: unknown
-    licence: MIT
-    status: needs_training
-    params: null
-    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
-    category: train
-  osnet_ain_x0_75_vehicle:
-    name: osnet_ain_x0_75_vehicle
-    type: reid
-    domain: vehicle
-    architecture: osnet_ain_x0_75
-    backend: onnx
-    weights: null
-    trained_on: unknown
-    licence: MIT
-    status: needs_training
-    params: null
-    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
-    category: train
-  osnet_ain_x0_5_vehicle:
-    name: osnet_ain_x0_5_vehicle
-    type: reid
-    domain: vehicle
-    architecture: osnet_ain_x0_5
-    backend: onnx
-    weights: null
-    trained_on: unknown
-    licence: MIT
-    status: needs_training
-    params: null
-    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
-    category: train
-  osnet_ain_x0_25_vehicle:
-    name: osnet_ain_x0_25_vehicle
-    type: reid
-    domain: vehicle
-    architecture: osnet_ain_x0_25
-    backend: onnx
-    weights: null
-    trained_on: unknown
-    licence: MIT
-    status: needs_training
-    params: null
-    notes: Train --domain vehicle (VeRi-776), export to ONNX, add.
-    category: train
   person_reid_retail_0277:
     name: person_reid_retail_0277
     type: reid
@@ -607,6 +307,13 @@ models:
     category: download
     sha256: 5adcc4ff114737479ee16c1a7f525a7e8e1487d86c7ee7a1b50fcd68ee71f596
     size_mb: 0.45
+    thresholds:
+      strict: 0.46
+      possible: 0.64
+      switch: 0.41
+      margin: 0.087
+      source: tools/reid_benchmark.py on first_try
+      dprime: 10.796
   person_reid_retail_0286:
     name: person_reid_retail_0286
     type: reid
@@ -625,6 +332,13 @@ models:
     category: download
     sha256: d9669dabfa73717a78da9e3b78374571e346cf1c9edf6cb5ff01ed296c878c30
     size_mb: 0.45
+    thresholds:
+      strict: 0.42
+      possible: 0.64
+      switch: 0.39
+      margin: 0.086
+      source: tools/reid_benchmark.py on first_try
+      dprime: 10.684
   person_reid_retail_0287:
     name: person_reid_retail_0287
     type: reid
@@ -643,6 +357,13 @@ models:
     category: download
     sha256: 09af746c1068a3e89355e1f0226d3d6982dc1cd77634b1f70a40f1f654a94be1
     size_mb: 0.45
+    thresholds:
+      strict: 0.47
+      possible: 0.64
+      switch: 0.43
+      margin: 0.085
+      source: tools/reid_benchmark.py on first_try
+      dprime: 10.254
   person_reid_retail_0288:
     name: person_reid_retail_0288
     type: reid
@@ -662,6 +383,13 @@ models:
     category: download
     sha256: 30f452b2ed2763f7bf429eea23f8f243ad0e7f3cdd7226db6888f1660efb3424
     size_mb: 0.45
+    thresholds:
+      strict: 0.37
+      possible: 0.59
+      switch: 0.46
+      margin: 0.083
+      source: tools/reid_benchmark.py on first_try
+      dprime: 8.384
   yolo11n_int8:
     name: yolo11n_int8
     type: detector
@@ -692,19 +420,82 @@ models:
     quantized_from: yolo11s
     sha256: 66d186e5559f8507f985a856579598195f3333cfa46a0d4cb021b1b5f3e2f59b
     size_mb: 1.35
-  osnet_x0_25_int8:
-    name: osnet_x0_25_int8
+  osnet_ain_x1_0_msmt17:
+    name: osnet_ain_x1_0_msmt17
     type: reid
     domain: person
-    architecture: osnet_x0_25
-    backend: openvino_ir
-    weights: models/reid/osnet_x0_25_int8.xml
-    trained_on: MSMT17
-    licence: MIT (OSNet); ONNX export by anriha
+    architecture: osnet_ain_x1_0
+    backend: onnx
+    weights: models/reid/osnet_ain_x1_0_msmt17.onnx
+    trained_on: 'MSMT17 (domain-generalisation recipe: instance norm, built for unseen
+      cameras)'
+    licence: MIT (OSNet / torchreid, Kaiyang Zhou); MSMT17 dataset terms apply
     status: ready
-    notes: 'INT8 version of osnet_x0_25, quantized on this machine with NNCF using
-      600 person crops from your videos. Mean cosine to the original embedding: 0.9731.'
-    category: generated
-    quantized_from: osnet_x0_25
-    sha256: 1a534a353cc37204cb001960b136355f8368fd56d7339d73083c0b96f8469fef
-    size_mb: 1.9
+    params: null
+    input_format: imagenet_rgb
+    url: https://huggingface.co/kaiyangzhou/osnet
+    download_url: https://huggingface.co/kaiyangzhou/osnet/resolve/main/osnet_ain_x1_0_msmt17_256x128_amsgrad_ep50_lr0.0015_coslr_b64_fb10_softmax_labsmth_flip_jitter.pth
+    notes: Author's PyTorch checkpoint exported to ONNX with training/export_osnet.py
+      (download_url is the .pth, not the ONNX).
+    category: export_elsewhere
+    sha256: 9ecd7e9f973c73ec73e8f648bfcb5d901a852a95615043db25675e2963eb5c5f
+    size_mb: 8.74
+    thresholds:
+      strict: 0.28
+      possible: 0.34
+      switch: 0.26
+      margin: 0.051
+      source: tools/reid_benchmark.py on first_try
+      dprime: 8.831
+  osnet_x1_0_msmt17:
+    name: osnet_x1_0_msmt17
+    type: reid
+    domain: person
+    architecture: osnet_x1_0
+    backend: onnx
+    weights: models/reid/osnet_x1_0_msmt17.onnx
+    trained_on: MSMT17 (all splits)
+    licence: MIT (OSNet / torchreid, Kaiyang Zhou); MSMT17 dataset terms apply
+    status: ready
+    params: null
+    input_format: imagenet_rgb
+    url: https://huggingface.co/kaiyangzhou/osnet
+    download_url: https://huggingface.co/kaiyangzhou/osnet/resolve/main/osnet_x1_0_msmt17_combineall_256x128_amsgrad_ep150_stp60_lr0.0015_b64_fb10_softmax_labelsmooth_flip_jitter.pth
+    notes: Author's PyTorch checkpoint exported to ONNX with training/export_osnet.py
+      (download_url is the .pth, not the ONNX).
+    category: export_elsewhere
+    sha256: 058e3fc3cb6f3b4eb8b062c7c363eae43877d6003f2fe10fe36e69ead0867ee2
+    size_mb: 8.73
+    thresholds:
+      strict: 0.26
+      possible: 0.34
+      switch: 0.26
+      margin: 0.058
+      source: tools/reid_benchmark.py on first_try
+      dprime: 8.34
+  osnet_ibn_x1_0_msmt17:
+    name: osnet_ibn_x1_0_msmt17
+    type: reid
+    domain: person
+    architecture: osnet_ibn_x1_0
+    backend: onnx
+    weights: models/reid/osnet_ibn_x1_0_msmt17.onnx
+    trained_on: MSMT17 (all splits), instance-batch norm
+    licence: MIT (OSNet / torchreid, Kaiyang Zhou); MSMT17 dataset terms apply
+    status: ready
+    params: null
+    input_format: imagenet_rgb
+    url: https://huggingface.co/kaiyangzhou/osnet
+    download_url: https://huggingface.co/kaiyangzhou/osnet/resolve/main/osnet_ibn_x1_0_msmt17_combineall_256x128_amsgrad_ep150_stp60_lr0.0015_b64_fb10_softmax_labelsmooth_flip_jitter.pth
+    notes: Author's PyTorch checkpoint exported to ONNX with training/export_osnet.py
+      (download_url is the .pth, not the ONNX).
+    category: export_elsewhere
+    sha256: d811056083c8a9fdbfa627f4222db1921fc0516e111fbba829ff063060da856e
+    size_mb: 8.73
+    thresholds:
+      strict: 0.28
+      possible: 0.36
+      switch: 0.27
+      margin: 0.06
+      source: tools/reid_benchmark.py on first_try
+      dprime: 8.413

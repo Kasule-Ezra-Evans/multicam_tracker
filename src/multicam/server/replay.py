@@ -38,21 +38,17 @@ def _build_stories(identities, run_id, cameras=None):
         entry["last"] = last if entry["last"] is None else max(entry["last"], last)
         if row["matched_by"] not in entry["by"]:
             entry["by"].append(row["matched_by"])
-        if row.get("plate_text"):
-            entry["plate"] = row["plate_text"]
         entry["seeded"] = entry["seeded"] or row.get("seeded_target") == "True"
         entry["uncertain"] = entry["uncertain"] or row.get("uncertain") == "True"
-    how = {"plate": "its number plate", "appearance": "how it looks", "new": "first sighting"}
+    how = {"appearance": "how they look", "new": "first sighting"}
     stories = []
     for entry in grouped.values():
         cams = ", ".join(names.get(c, c) for c in entry["cameras"]) or "?"
         sentence = f"{entry['cls'].capitalize()} #{entry['id']} was seen in {cams} from {entry['first']:.1f}s to {entry['last']:.1f}s."
         if len(entry["cameras"]) > 1:
             sentence += f" Matched across cameras by {' and '.join(how.get(b, b) for b in entry['by'])}."
-        if entry["plate"]:
-            sentence += f" Plate read as {entry['plate']}."
         if entry["seeded"]:
-            sentence += " This is one of the people/cars you clicked."
+            sentence += " This is one of the people you selected."
         if entry["uncertain"]:
             sentence += " The match is uncertain — worth a human check."
         entry["story"] = sentence

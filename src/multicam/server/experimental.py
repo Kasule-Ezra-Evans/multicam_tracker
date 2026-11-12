@@ -214,13 +214,13 @@ def register(app, runs_dir, jobs, workspace):
             raise HTTPException(409, "No appearance data to seed the re-analysis")
         mean = np.mean(np.stack(vectors), axis=0)
         mean = mean / max(float(np.linalg.norm(mean)), 1e-12)
-        kind = "person" if case["class"] == "person" else "car"
+        kind = "person"
         best = next(iter(case["best_per_camera"].values()), None)
         seed = {"id": f"refine{gid}", "global_id": int(gid), "kind": kind,
                 "camera_id": best["camera"] if best else next(iter(index.cameras)),
                 "time": max(0.0, (best["first"] or 0) - float(index.cameras.get(best["camera"], {}).get("offset") or 0))
                 if best else 0.0, "frame_index": 0, "box": None, "embedding": mean.tolist(),
-                "plate": (case["plates"] or [None])[0], "class_name": kind, "conf": 1.0}
+                "class_name": kind, "conf": 1.0}
         overrides = {"time_windows": windows, "decode_strategy": "frames",
                      "imgsz": int(request.get("imgsz", 960)),
                      "process_fps": float(request.get("process_fps", 10)),

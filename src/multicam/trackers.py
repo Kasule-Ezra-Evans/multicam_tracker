@@ -88,7 +88,7 @@ class KalmanBoxFilter:
 
 def iou_matrix(boxes_a, boxes_b):
     """Pairwise IoU between two lists of [x1,y1,x2,y2] boxes -> [A, B]."""
-    if not boxes_a or not boxes_b:
+    if len(boxes_a) == 0 or len(boxes_b) == 0:
         return np.zeros((len(boxes_a), len(boxes_b)))
     a = np.asarray(boxes_a, dtype=np.float64)
     b = np.asarray(boxes_b, dtype=np.float64)

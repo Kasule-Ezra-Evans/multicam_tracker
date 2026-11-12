@@ -2,9 +2,9 @@
 """Accuracy evaluation against optional ground truth.
 
 Without ground truth only descriptive identity statistics are reported.
-With ground_truth/objects.csv and plates.csv it computes detection
-precision/recall, per-camera MOTA/IDF1/ID-switches, cross-camera link rates
-and IDF1, plate accuracy and a match-threshold sweep.
+With ground_truth/objects.csv it computes detection precision/recall,
+per-camera MOTA/IDF1/ID-switches, cross-camera link rates and IDF1, and a
+match-threshold sweep (link precision, recall and F1 at each threshold).
 
 Usage:
   python evaluate.py --run runs/<name> --ground-truth ground_truth
@@ -22,8 +22,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 import numpy as np  # noqa: E402
 
-from multicam.plates import plate_edit_distance  # noqa: E402
-from multicam.matching import Gallery, link_car  # noqa: E402
+from multicam.matching import Gallery  # noqa: E402
 
 
 def read_csv(path):
@@ -180,43 +179,14 @@ def link_rates(tracks, identities, gt_map, class_filter=None, matched_by=None):
             "false_link_rate": round(wrong / total, 4) if total else None}
 
 
-def plate_metrics(plates, identities, gt_plates, gt_map):
-    """Exact-match accuracy, character error rate, unreadable rate, confusion."""
-    gt_by_id = {row["global_id"]: row["plate_text"] for row in gt_plates}
-    exact = cer_total = cer_len = compared = 0
-    unreadable = 0
-    confusion = Counter()
-    for row in plates:
-        truth_id = gt_map.get(row["track_key"])
-        predicted = row["corrected_text"]
-        if not predicted:
-            unreadable += 1
-        truth = gt_by_id.get(truth_id)
-        if truth is None:
-            continue
-        compared += 1
-        if predicted == truth:
-            exact += 1
-        distance = plate_edit_distance(predicted, truth)
-        cer_total += distance
-        cer_len += max(len(truth), 1)
-        for predicted_char, truth_char in zip(predicted, truth):
-            if predicted_char != truth_char:
-                confusion[f"{truth_char}->{predicted_char}"] += 1
-    return {"exact_match_accuracy": round(exact / compared, 4) if compared else None,
-            "character_error_rate": round(cer_total / cer_len, 4) if cer_len else None,
-            "unreadable_rate": round(unreadable / len(plates), 4) if plates else None,
-            "compared": compared,
-            "confusion_top": dict(confusion.most_common(12)),
-            "look_alike_confusions": {k: v for k, v in confusion.items()
-                                      if k.split("->")[0] + k.split("->")[1] in
-                                      ("0O", "O0", "1I", "I1", "5S", "S5", "8B", "B8", "2Z", "Z2")}}
+def threshold_sweep(embeddings, gt_map, thresholds):
+    """Re-run gallery linking offline at each threshold; report link precision/recall/F1.
 
-
-def threshold_sweep(embeddings, gt_map, thresholds, domain="person"):
-    """Re-run gallery linking offline at each threshold; report link precision/recall."""
-    rows = sorted([r for r in embeddings if r["embedding"] and r["class"] in
-                   (("person",) if domain == "person" else ("car", "bus", "truck", "motorcycle"))],
+    A "link" is a pair of tracks given the same ID. Precision: share of the
+    app's links that are right. Recall: share of the true links it found.
+    F1 = 2PR / (P + R).
+    """
+    rows = sorted([r for r in embeddings if r["embedding"] and r["class"] == "person"],
                   key=lambda r: float(r["time"]))
     # True pairs: tracks of the same GT object.
     gt_groups = defaultdict(list)
@@ -231,18 +201,12 @@ def threshold_sweep(embeddings, gt_map, thresholds, domain="person"):
                 true_pairs.add(frozenset((keys[i], keys[j])))
     results = []
     for threshold in thresholds:
-        gallery = Gallery(threshold, 0.05, 5, 1e9, object_class=domain,
-                          id_start=1 if domain == "person" else 1000000)
+        gallery = Gallery(threshold, threshold, 0.05, 5, 1e9)
         predicted = {}
         for row in rows:
             embedding = np.array([float(v) for v in row["embedding"].split(";")], dtype=np.float32)
-            if domain == "person":
-                result = gallery.match_tracks([{"track_key": row["track_key"], "embedding": embedding}],
-                                              row["camera"], float(row["time"]))[0]
-            else:
-                result = link_car({"track_key": row["track_key"], "plate": row["plate"] or None,
-                                   "embedding": embedding}, gallery, row["camera"],
-                                  float(row["time"]), vehicle_threshold=threshold)
+            result = gallery.match_tracks([{"track_key": row["track_key"], "embedding": embedding}],
+                                          row["camera"], float(row["time"]))[0]
             predicted[row["track_key"]] = result["global_id"]
         pred_groups = defaultdict(list)
         for key, gid in predicted.items():
@@ -255,8 +219,9 @@ def threshold_sweep(embeddings, gt_map, thresholds, domain="person"):
         correct = len(pred_pairs & true_pairs)
         precision = correct / len(pred_pairs) if pred_pairs else 0.0
         recall = correct / len(true_pairs) if true_pairs else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
         results.append({"threshold": threshold, "precision": round(precision, 4),
-                        "recall": round(recall, 4), "predicted_pairs": len(pred_pairs),
+                        "recall": round(recall, 4), "f1": round(f1, 4), "predicted_pairs": len(pred_pairs),
                         "true_pairs": len(true_pairs)})
     return results
 
@@ -266,7 +231,6 @@ def evaluate(run_dir, gt_dir=None, thresholds=None):
     run_dir = Path(run_dir)
     tracks = read_csv(run_dir / "tracks.csv")
     identities = read_csv(run_dir / "identities.csv")
-    plates = read_csv(run_dir / "plates.csv")
     embeddings = read_csv(run_dir / "track_embeddings.csv")
     # Relabel pre-stability frames with the final global ID.
     id_by_track = {row["track_key"]: row["global_id"] for row in identities}
@@ -287,7 +251,6 @@ def evaluate(run_dir, gt_dir=None, thresholds=None):
         return result
 
     gt_objects = read_csv(Path(gt_dir) / "objects.csv")
-    gt_plates = read_csv(Path(gt_dir) / "plates.csv")
     if (Path(gt_dir) / "frames.csv").exists():
         # Ground truth from a reference run: line this run's frames up with
         # the reference frames by timestamp (they sample different frames).
@@ -305,14 +268,9 @@ def evaluate(run_dir, gt_dir=None, thresholds=None):
     result["cross_camera"] = {
         "idf1_all": _combined_idf1(tracks, gt_objects),
         "people": link_rates(tracks, identities, gt_map, class_filter="person"),
-        "cars": link_rates(tracks, identities, gt_map, class_filter="car"),
-        "cars_by_plate": link_rates(tracks, identities, gt_map, class_filter="car", matched_by="plate"),
-        "cars_by_appearance": link_rates(tracks, identities, gt_map, class_filter="car", matched_by="appearance"),
     }
-    result["plates"] = plate_metrics(plates, identities, gt_plates, gt_map)
     thresholds = thresholds or [0.2, 0.3, 0.4, 0.5, 0.6]
-    result["threshold_sweep_person"] = threshold_sweep(embeddings, gt_map, thresholds, "person")
-    result["threshold_sweep_vehicle"] = threshold_sweep(embeddings, gt_map, thresholds, "vehicle")
+    result["threshold_sweep_person"] = threshold_sweep(embeddings, gt_map, thresholds)
     return result
 
 

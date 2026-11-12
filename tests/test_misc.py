@@ -50,9 +50,9 @@ def test_registry_loads():
     registry = load_registry()
     assert models_of_type(registry, "detector")
     assert models_of_type(registry, "reid", "person")
-    assert models_of_type(registry, "reid", "vehicle")
     assert models_of_type(registry, "tracker")
-    assert models_of_type(registry, "ocr")
+    assert not models_of_type(registry, "ocr")            # people only: no plates
+    assert not models_of_type(registry, "reid", "vehicle")
 
 
 @pytest.mark.parametrize("script", ["run.py", "manage_models.py", "app.py"])

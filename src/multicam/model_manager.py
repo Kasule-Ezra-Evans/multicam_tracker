@@ -96,8 +96,6 @@ def add_model(model_type, name, weights, arch=None, domain="person", trained_on=
     }
     if model_type == "reid":
         entry["domain"] = domain
-    if model_type == "ocr":
-        entry["engine"] = engine or "crnn"
     registry["models"][name] = entry
     refresh_status(entry)
     save_registry(registry)
@@ -108,36 +106,21 @@ def _verify_entry(entry):
     """Load one ready model and run a dummy inference; return (ok, detail)."""
     from .detectors import YoloOnnxDetector
     from .reid import OsnetOnnxReID, HistogramReID
-    from .plate_detector import PlateDetector
-    from .ocr import RapidOcrEngine, SegCnnEngine
     from .trackers import build_tracker
 
     kind = entry["type"]
     backend = entry.get("backend")
     image = (np.random.rand(200, 320, 3) * 255).astype("uint8")
     try:
-        if kind in ("detector", "plate_detector"):
-            path = weights_path(entry)
-            if kind == "detector":
-                YoloOnnxDetector(path, classes=[0, 2]).detect(image)
-            else:
-                PlateDetector(path).detect_plates(image)
+        if kind == "detector":
+            YoloOnnxDetector(weights_path(entry), classes=[0]).detect(image)
             return True, "inference ok"
         if kind == "reid":
             if backend == "histogram":
                 HistogramReID().embed([image])
             else:
-                OsnetOnnxReID(weights_path(entry)).embed([image])
+                OsnetOnnxReID(weights_path(entry), input_format=entry.get("input_format", "imagenet_rgb")).embed([image])
             return True, "embedding ok"
-        if kind == "ocr":
-            engine = entry.get("engine")
-            if engine == "paddleocr":
-                RapidOcrEngine().read(image)
-            elif engine == "seg_cnn":
-                SegCnnEngine().read(image)
-            else:
-                return False, f"engine '{engine}' needs trained weights (see notes)"
-            return True, "ocr loads ok"
         if kind == "tracker":
             build_tracker(entry["name"], {"track_buffer_seconds": 2.0, "process_fps": 10})
             return True, "tracker ok"

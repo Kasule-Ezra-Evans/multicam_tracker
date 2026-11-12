@@ -41,11 +41,33 @@ def deep_merge(base, override):
     return result
 
 
-def load_config(user_path=None, overrides=None):
-    """Return the effective config: defaults + user file + overrides."""
+# Settings the app now decides itself, by measurement (docs/ACCURACY_LOG.md).
+# Older saved selections may still contain them; they are ignored so an old
+# choice (e.g. the small detector or a guessed threshold) cannot silently undo
+# the accuracy work. Command-line overrides can still set them for experiments.
+MANAGED_KEYS = {"detector", "imgsz", "conf", "reid", "reid_input_size", "tracker", "match_threshold",
+                "possible_threshold", "switch_threshold", "margin_threshold", "min_track_frames",
+                "top_k_crops", "classes", "person_id_timing", "embeddings_per_id",
+                # removed features (cars and plates)
+                "vehicle_reid", "vehicle_reid_input_size", "vehicle_match_threshold", "plate_detector",
+                "ocr", "car_linking", "plate_stage_enabled", "top_n_car_crops", "paddleocr_mode",
+                "plate_votes", "plate_conf_threshold", "plate_max_edits"}
+
+
+def without_managed(settings):
+    """A saved selection minus the settings the app manages itself."""
+    return {k: v for k, v in (settings or {}).items() if k not in MANAGED_KEYS}
+
+
+def load_config(user_path=None, overrides=None, user_managed=True):
+    """Return the effective config: defaults + user file + overrides.
+
+    user_managed=False drops MANAGED_KEYS from the user file (the web app).
+    """
     config = load_yaml(DEFAULT_CONFIG_PATH)
     if user_path:
-        config = deep_merge(config, load_yaml(user_path))
+        user = load_yaml(user_path)
+        config = deep_merge(config, user if user_managed else without_managed(user))
     # None overrides mean "not set" and are ignored.
     clean = {k: v for k, v in (overrides or {}).items() if v is not None}
     config = deep_merge(config, clean)

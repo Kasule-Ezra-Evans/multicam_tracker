@@ -2,10 +2,14 @@
 
 Built once when a run finishes (or on first use for older runs):
   index.sqlite          tracks (every box), identities (one row per local track,
-                        with box count and colours), plates
+                        with box count, colours and link level)
   embeddings.f32 / embeddings_index.csv   appearance vectors for similarity search
 Reviews (confirm / not this person) live in reviews.json and override the
 automatic identities everywhere: lists, timelines, playlists, exports, reports.
+
+Link levels (see matching.py): "strong" and "new" sightings are CONFIDENT and
+make up a person's journey, player and exports. "possible" sightings are kept
+apart as "check these" until a reviewer confirms them.
 
 All queries read only what they need (one person's tracks, one time window),
 so a 4-hour, 7-camera run with ~400k boxes stays responsive on a laptop.
@@ -25,7 +29,7 @@ import numpy as np
 from .appearance import clothing_colors
 
 INDEX_NAME = "index.sqlite"
-INDEX_VERSION = "3"
+INDEX_VERSION = "4"
 _CACHE = {}
 _CACHE_LOCK = threading.Lock()
 
@@ -71,7 +75,8 @@ def build_index(run_dir):
         CREATE TABLE identities(track_key TEXT PRIMARY KEY, global_id INTEGER, cls TEXT, camera TEXT,
                                 first_time REAL, last_time REAL, matched_by TEXT, distance REAL, margin REAL,
                                 uncertain INTEGER, low_evidence INTEGER, plate_text TEXT, seeded INTEGER,
-                                n_boxes INTEGER, upper_color TEXT, lower_color TEXT);
+                                n_boxes INTEGER, upper_color TEXT, lower_color TEXT, level TEXT,
+                                reason TEXT);
         CREATE TABLE plates(track_key TEXT, camera TEXT, raw_text TEXT, corrected_text TEXT, confidence REAL);
     """)
     with open(run_dir / "tracks.csv", newline="", encoding="utf-8") as handle:
@@ -107,13 +112,16 @@ def build_index(run_dir):
         if "upper_color" not in row:  # older runs: colours from the saved thumbnail
             image = cv2.imread(str(thumbs / f"{key.replace(':', '_')}.jpg"))
             upper, lower = clothing_colors(image, row["class"] != "person")
+        uncertain = row.get("uncertain") == "True"
+        level = row.get("level") or ("possible" if uncertain else
+                                     "new" if row.get("matched_by") == "new" else "strong")
         rows.append((key, number(row["global_id"], int), row["class"], key.split(":")[0],
                      number(row["first_time"]), number(row["last_time"]), row["matched_by"],
                      number(row.get("match_distance")), number(row.get("margin")),
-                     int(row.get("uncertain") == "True"), int(row.get("low_evidence") == "True"),
+                     int(uncertain), int(row.get("low_evidence") == "True"),
                      row.get("plate_text", ""), int(row.get("seeded_target") == "True"),
-                     counts.get(key, 0), upper, lower))
-    db.executemany("INSERT OR REPLACE INTO identities VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                     counts.get(key, 0), upper, lower, level, row.get("reason", "")))
+    db.executemany("INSERT OR REPLACE INTO identities VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     db.execute("CREATE INDEX identities_gid ON identities(global_id)")
     db.executemany("INSERT INTO plates VALUES (?,?,?,?,?)",
                    [(p["track_key"], p["camera"], p["raw_text"], p["corrected_text"],
@@ -188,7 +196,7 @@ class RunIndex:
         if self._identities is None:
             keys = ["track_key", "global_id", "cls", "camera", "first_time", "last_time", "matched_by",
                     "distance", "margin", "uncertain", "low_evidence", "plate_text", "seeded", "n_boxes",
-                    "upper_color", "lower_color"]
+                    "upper_color", "lower_color", "level", "reason"]
             self._identities = {r[0]: dict(zip(keys, r)) for r in self.query("SELECT * FROM identities")}
         return self._identities
 
@@ -242,15 +250,16 @@ class RunIndex:
     def people(self, cls=None, camera=None, start=None, end=None, min_cameras=1, uncertain=False,
                upper=None, lower=None, plate=None, seeded=False, sort="first", limit=60, offset=0,
                look_alikes=None):
+        """People matching the filters (``plate`` / ``look_alikes`` are ignored: people only)."""
         groups, _ = self.membership()
         identities = self.identities()
         reviews = self.reviews()
         out = []
         for gid, keys in groups.items():
             rows = [identities[k] for k in keys]
-            kind = "person" if rows[0]["cls"] == "person" else "vehicle"
-            if cls and kind != cls:
-                continue
+            kind = "person"
+            if rows[0]["cls"] != "person" or (cls and cls != "person"):
+                continue  # older runs may contain cars
             cams = sorted({r["camera"] for r in rows})
             first = min(r["first_time"] or 0 for r in rows)
             last = max(r["last_time"] or 0 for r in rows)
@@ -274,20 +283,13 @@ class RunIndex:
             bottom = lowers.most_common(1)[0][0] if lowers else ""
             if upper and top != upper or lower and bottom != lower:
                 continue
-            plates = sorted({r["plate_text"] for r in rows if r["plate_text"]})
-            if plate:
-                from .plates import plates_match, normalize_text
-                wanted = normalize_text(plate).replace("?", "")
-                if not any(wanted in normalize_text(p) or plates_match(p, plate, max_edits=1, look_alikes=look_alikes)
-                           for p in plates):
-                    continue
             is_seeded = any(r["seeded"] for r in rows)
             if seeded and not is_seeded:
                 continue
             best = max(rows, key=lambda r: r["n_boxes"] or 0)
             out.append({"global_id": gid, "class": kind, "cameras": cams, "first": first, "last": last,
                         "tracks": len(rows), "boxes": sum(r["n_boxes"] or 0 for r in rows),
-                        "upper_color": top, "lower_color": bottom, "plates": plates,
+                        "upper_color": top, "lower_color": bottom,
                         "uncertain": is_uncertain, "seeded": is_seeded,
                         "reviewed": sum(1 for k in keys if k in reviews),
                         "thumb": self.thumb_url(best["track_key"])})
@@ -321,9 +323,24 @@ class RunIndex:
         segments.sort(key=lambda s: (s["start"], s["camera"]))
         return segments
 
+    def confident_keys(self, gid):
+        """Tracks of a person that count as SEEN: confident links or reviewer-confirmed."""
+        groups, _ = self.membership()
+        identities = self.identities()
+        reviews = self.reviews()
+        out = []
+        for key in groups.get(int(gid), []):
+            review = reviews.get(key)
+            if review and review["verdict"] == "confirmed":
+                out.append(key)
+            elif identities[key].get("level") != "possible":
+                out.append(key)
+        return out
+
     def case(self, gid):
         groups, _ = self.membership()
         keys = groups.get(int(gid), [])
+        confident = set(self.confident_keys(gid))
         identities = self.identities()
         reviews = self.reviews()
         # Tracks rejected from this case stay visible (struck through) so the
@@ -331,7 +348,7 @@ class RunIndex:
         rejected = [k for k, r in reviews.items() if r["verdict"] == "rejected" and r["global_id"] == int(gid)]
         if not keys and not rejected:
             return None
-        segments = self._segments(keys)
+        segments = self._segments([k for k in keys if k in confident])
         route = []
         for segment in segments:
             if not route or route[-1]["camera"] != segment["camera"]:
@@ -352,33 +369,32 @@ class RunIndex:
                            "last": row["last_time"], "matched_by": row["matched_by"],
                            "confidence": confidence, "uncertain": bool(row["uncertain"]),
                            "boxes": row["n_boxes"], "upper_color": row["upper_color"],
-                           "lower_color": row["lower_color"], "plate": row["plate_text"],
+                           "lower_color": row["lower_color"], "level": row.get("level") or "",
+                           "reason": row.get("reason") or "", "confident": key in confident,
                            "seeded": bool(row["seeded"]), "original_global_id": row["global_id"],
                            "review": review["verdict"] if review else None, "thumb": self.thumb_url(key)})
         tracks.sort(key=lambda t: (t["first"] or 0))
         best_per_camera = {}
         for track in tracks:
-            if track["review"] == "rejected":
+            if track["review"] == "rejected" or not track["confident"]:
                 continue
             current = best_per_camera.get(track["camera"])
             score = (track["review"] == "confirmed", track["boxes"] or 0)
             if current is None or score > current[0]:
                 best_per_camera[track["camera"]] = (score, track)
-        live = [t for t in tracks if t["review"] != "rejected"]
-        return {"global_id": int(gid), "class": "person" if live and live[0]["camera"] and
-                identities[live[0]["track_key"]]["cls"] == "person" else ("vehicle" if live else "person"),
+        to_check = [t for t in tracks if not t["confident"] and t["review"] is None]
+        return {"global_id": int(gid), "class": "person",
+                "to_check": len(to_check),
                 "cameras": self.cameras, "segments": segments, "route": route,
                 "dwell_seconds": {k: round(v, 1) for k, v in dwell.items()},
                 "first": min((s["start"] for s in segments), default=None),
                 "last": max((s["end"] for s in segments), default=None),
                 "tracks": tracks, "best_per_camera": {k: v[1] for k, v in best_per_camera.items()},
-                "plates": sorted({t["plate"] for t in live if t["plate"]}),
                 "review_mode": self.review_mode}
 
     def boxes(self, gid):
-        """Every box of one person (for the follow playlist and clip export)."""
-        groups, _ = self.membership()
-        keys = groups.get(int(gid), [])
+        """Every CONFIDENT box of one person (for the player and clip export)."""
+        keys = self.confident_keys(gid)
         rows = []
         for chunk in range(0, len(keys), 500):
             part = keys[chunk:chunk + 500]

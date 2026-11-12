@@ -5,7 +5,7 @@ Examples:
   python run.py --self-test
   python run.py --interactive
   python run.py --cameras config/cameras.yaml --detector yolo11n --tracker ocsort \
-      --reid osnet_x0_25 --car-linking plate_then_appearance --mode benchmark
+      --reid osnet_ain_x1_0_msmt17 --mode benchmark
 
 The web app (python app.py) is the recommended interface; this CLI mirrors it.
 """
@@ -57,11 +57,7 @@ def interactive_menu(config):
     config["detector"] = choose("Detector", "detector", config.get("detector"))
     config["tracker"] = choose("Tracker", "tracker", config.get("tracker"))
     config["reid"] = choose("Person Re-ID", "reid", config.get("reid"), "person")
-    config["vehicle_reid"] = choose("Vehicle Re-ID", "reid", config.get("vehicle_reid"), "vehicle")
-    config["plate_detector"] = choose("Plate detector", "plate_detector", config.get("plate_detector"))
-    config["ocr"] = choose("OCR", "ocr", config.get("ocr"))
     for key, options in [
-        ("car_linking", ["plate", "appearance", "plate_then_appearance"]),
         ("crop_selection", ["first", "all", "sharpness", "sharpness_size", "sharpness_size_straightness"]),
         ("mode", ["benchmark", "inspection"]),
     ]:
@@ -89,10 +85,6 @@ def build_arg_parser():
     parser.add_argument("--detector")
     parser.add_argument("--tracker")
     parser.add_argument("--reid")
-    parser.add_argument("--vehicle-reid", dest="vehicle_reid")
-    parser.add_argument("--car-linking", dest="car_linking")
-    parser.add_argument("--plate-detector", dest="plate_detector")
-    parser.add_argument("--ocr")
     parser.add_argument("--mode", choices=["benchmark", "inspection"])
     parser.add_argument("--process-fps", dest="process_fps", type=float)
     parser.add_argument("--imgsz", type=int)
@@ -118,8 +110,7 @@ def main():
         raise SystemExit(0 if result["all_passed"] else 1)
 
     overrides = {key: getattr(args, key) for key in
-                 ("detector", "tracker", "reid", "vehicle_reid", "car_linking",
-                  "plate_detector", "ocr", "mode", "process_fps", "imgsz",
+                 ("detector", "tracker", "reid", "mode", "process_fps", "imgsz",
                   "camera_workers", "threads", "device", "hw_decode", "motion_gate")}
     config = load_config(args.config, overrides)
     if args.interactive:

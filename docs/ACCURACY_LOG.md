@@ -1,0 +1,229 @@
+# Accuracy log
+
+A running record of every accuracy decision: what was measured, on what data,
+which values were chosen and why. Newest entry first. Read the glossary at the
+bottom if a metric is unfamiliar.
+
+---
+
+## 2026-11-12 · Step 1: reliable tracking with the models we have
+
+### The problem we started from
+
+Watching results, a selected man's ID (#2) ended up on a woman. Measured on
+the run `run_20261112_160657`:
+
+| Measurement | Value | What it means |
+|---|---|---|
+| Camera tracks | 13,696 | pieces of people's paths inside one camera |
+| Identities they were merged into | 104 | far too few: different people were being merged |
+| Largest identity | 330 tracks | one "person" built from hundreds of tracks |
+| Matches that were a near coin-flip (margin < 0.05) | 50% | half the decisions had another candidate almost as close |
+| Re-ID model used | `osnet_x0_25` | the smallest, weakest model on disk |
+
+Causes found in the code:
+
+1. The clicked picture was thrown away after 5 matches (only the 5 most recent
+   views were kept), so one wrong merge put a stranger's look into the identity,
+   which then attracted more strangers (**snowballing**).
+2. The weakest Re-ID model was running ("auto" fell back to it).
+3. IDs were decided after 3 frames (0.6 s) and always forced; no "not sure".
+4. Inside one camera, the tracker follows motion only; in a crowd it can jump
+   from one person to another and the ID goes with it.
+5. One threshold (0.4) for every model, although each model measures distance
+   on its own scale.
+
+### What we changed (and the values)
+
+| Change | Value(s) | Why |
+|---|---|---|
+| Detector | YOLO11m at 960 px (was YOLO11n at 640) | measured below: finds 94% of recognisable people instead of 65% |
+| Clean pictures only | a crop is used only if no other person's box overlaps it (IoU <= 0.05) and it is not cut by the frame edge | crops containing two people describe neither |
+| Enough evidence | >= 3 clean pictures, person >= 100 px tall, >= 5 frames | decide on good evidence, not on the first blurry glimpse |
+| Pictures per track | best 5 clean pictures, averaged (was 3, any picture) | an average of more views is more stable |
+| Anchors | clicked picture + up to 4 nearby-frame poses + reviewer-confirmed pictures + new angles from strong links (max 8); never evicted | stops snowballing |
+| Three levels | strong / possible / new | uncertainty is shown instead of hidden |
+| Only strong links teach | "possible" links never change an identity's references | a guess cannot snowball |
+| Margin rule | strong needs the best match to beat the nearest *different-looking* identity by 0.05 | ambiguous choices go to a human; duplicates of the same person don't count as rivals |
+| Busy elsewhere | an identity seen right now in another camera only takes strong links | "two people at once" is the classic wrong merge |
+| Clothing clash | warm vs cool upper-body colour can never be strong | cheap common sense; black/white/grey are ignored because lighting changes them |
+| Swap check | selected people's tracks re-checked every 1 s; 2 failed checks in a row cut the track | catches the tracker jumping to someone else in a crowd |
+| Thresholds per model | calibrated on our own footage (below) | 0.4 meant nothing for most models |
+| Results | journey, player, live view and exports use only strong/new or reviewer-confirmed sightings; "possible" ones are shown as "Is this the same person?" | the screen never claims more than the evidence supports |
+
+### Measurement 1: which detector
+
+Tool: `tools/detector_benchmark.py`. 140 frames sampled evenly from the 7
+cameras of the "first try" footage. With no hand labels yet, the biggest model
+(YOLO11x at 1280 px) is used as a stand-in **teacher**; each candidate is scored
+by agreement with it (2,516 people in the 140 frames, ~18 per frame).
+
+| Detector | Precision | Recall | F1 | Recall, recognisable people (>= 100 px) | ms / frame (iGPU) |
+|---|---|---|---|---|---|
+| YOLO11n @ 640 (old default) | 0.975 | 0.528 | 0.685 | 0.655 | 27 |
+| YOLO11s @ 640 | 0.960 | 0.657 | 0.780 | 0.764 | 28 |
+| YOLO11s @ 960 | 0.943 | 0.777 | 0.852 | 0.860 | 52 |
+| YOLO11s INT8 @ 960 | 0.827 | 0.697 | 0.757 | 0.798 | 61 |
+| YOLO11s @ 1280 | 0.863 | 0.899 | 0.881 | 0.946 | 106 |
+| YOLO11m @ 640 | 0.962 | 0.720 | 0.824 | 0.820 | 54 |
+| YOLO11m @ 800 | 0.945 | 0.820 | 0.878 | 0.899 | 114 |
+| **YOLO11m @ 960 (chosen)** | **0.927** | **0.880** | **0.903** | **0.942** | **142** |
+| YOLO11l @ 640 | 0.981 | 0.628 | 0.766 | 0.750 | 68 |
+
+How to read it: the old detector was very precise (what it found was right)
+but found only about half of the people. Every missed person breaks a track,
+and broken tracks are where IDs get swapped. YOLO11m at 960 px has the best F1
+and finds 94% of the people big enough to recognise. INT8 compression *lost*
+accuracy (precision 0.94 → 0.83) and was not faster on this iGPU, so it is not
+used. Picture size mattered more than model size: YOLO11l at 640 px is worse
+than YOLO11s at 960 px.
+
+Caveat to state when presenting: the teacher also makes mistakes, so these are
+agreement scores, not true accuracy. Step 2 replaces the teacher with real labels.
+
+Cost: about 5× slower detection per frame; the measured end-to-end speed is in Measurement 3.
+
+### Measurement 2: which Re-ID model, and its thresholds
+
+Tools: `tools/make_tracklets.py` then `tools/reid_benchmark.py --write-registry`.
+
+**Data.** 14 one-minute windows (2 per camera, at 25% and 70% of the
+recording) were cut into **306 clean tracklets / 3,612 pictures** with
+YOLO11m@960 + ByteTrack at 8 frames/s. A tracklet is split whenever another
+person overlaps it or the tracker loses them, so every picture in it is the
+same person.
+
+**Pairs.** Each tracklet is cut into an earlier and a later half (3 pictures
+averaged each, like the app): 306 same-person pairs. Two tracklets visible at
+the same moment in the same camera are certainly different people: 1,266
+different-person pairs.
+
+| Model | d′ | Strangers accepted at the old 0.4 | Calibrated strict / possible / swap / margin | ms per picture |
+|---|---|---|---|---|
+| **Intel person-reidentification-retail-0277 (chosen)** | **10.80** | **0.0%** | **0.46 / 0.64 / 0.41 / 0.087** | 6.0 |
+| Intel retail-0286 | 10.68 | 0.0% | 0.42 / 0.64 / 0.39 / 0.086 | 5.8 |
+| Intel retail-0287 | 10.25 | 0.0% | 0.47 / 0.64 / 0.43 / 0.085 | 4.1 |
+| OSNet-AIN x1.0, MSMT17 (step 4 starting point) | 8.83 | 6.0% | 0.28 / 0.34 / 0.26 / 0.051 | 7.3 |
+| OSNet-IBN x1.0, MSMT17 | 8.41 | 2.6% | 0.28 / 0.36 / 0.27 / 0.060 | 7.1 |
+| Intel retail-0288 | 8.38 | 0.1% | 0.37 / 0.59 / 0.46 / 0.083 | 3.2 |
+| OSNet x1.0, MSMT17 | 8.34 | 3.2% | 0.26 / 0.34 / 0.26 / 0.058 | 5.8 |
+| OSNet x0.25 (old model) | 6.83 | **17.2%** | 0.21 / 0.27 / 0.24 / 0.049 | 2.6 |
+| OSNet x0.25 INT8 (removed) | 2.68 | 100% | broken | 3.6 |
+
+How to read it:
+
+- **Every model scored AUC 1.000 on this test**, so AUC cannot rank them:
+  separating two people standing in the same camera at the same moment is
+  easy. That is why **d′** is used (how many "spreads" apart the same-person
+  and different-person distances are; bigger = a safer gap).
+- **The old setup explains the bug.** With `osnet_x0_25` and the 0.4
+  threshold, 17% of pairs of *different people in the same camera at the same
+  moment* counted as the same person. On a crowded camera that means constant
+  wrong merges.
+- **Each model has its own scale.** The same 0.4 is far too loose for OSNet
+  and far too strict for the Intel models. Thresholds now live with each model
+  in `models/registry.yaml`.
+- The INT8 copy of the old model accepted *every* stranger at 0.4; it was
+  deleted so it can never be selected.
+
+**How the thresholds were set (per model, automatically):**
+
+| Threshold | Rule | Intel 0277 |
+|---|---|---|
+| strict (confident link) | just below the closest different-person pair ever observed: 0 of 1,266 false matches | 0.46 |
+| possible (human check) | 1% of different-person pairs fall below it | 0.64 |
+| swap check | 99% of single pictures of the same person fall below it | 0.41 |
+| margin | 10% of the typical different-person distance | 0.087 |
+
+For Intel 0277 the same person (3-picture average, same camera) has a median
+distance of 0.05 and at most 0.38; two different people are never closer than
+0.46 (median 0.87).
+
+**Honest limits.** Both halves of a tracklet come from the same camera, so
+these numbers say nothing yet about *cross-camera* recall: the same person seen
+by another camera will be further away (other angle, light, colours). The
+strict threshold is set from different people, so it protects precision; how
+many true cross-camera links fall into "possible" instead of "strong" is what
+the step 2 answer key will measure. The two leading families are kept so step 2
+can compare them on real cross-camera pairs: Intel 0277 (best now) and
+OSNet-AIN (trainable in step 4).
+
+### Measurement 3: the whole pipeline on the 7 × 30 s test clips
+
+Same clips as the earlier `run_test_clips` run. Default settings, no selected
+person (so no swap checks), 5 frames/s.
+
+| | Old (`run_test_clips`) | New, first try | New, final |
+|---|---|---|---|
+| Detector / Re-ID | YOLO11n@480 / osnet_x0_25, threshold 0.4 | YOLO11m@960 / Intel 0277, calibrated | same |
+| Camera tracks | 303 | 695 | 695 |
+| Identities | 39 | 198 | 227 |
+| Links: strong / possible / new | (no levels) | 81 / 416 / 198 | **213 / 255 / 227** |
+| Tracks with too little clean evidence | – | 534 (77%) | **295 (42%)** |
+| Analysis time | 41 s | 113 s | **90 s** (≈0.33× real time) |
+| Peak memory | – | 2.7 GB | 2.4 GB |
+
+Twice as many tracks are found now (the better detector), so the same people
+are followed in many more moments.
+
+What happened between "first try" and "final" (two lessons worth telling):
+
+1. **Rule too strict.** A picture was "clean" only if no other box touched it
+   (IoU <= 0.05). In a crowd boxes always touch. Changed to *share of the box
+   covered by someone else <= 20%* and 2 clean pictures instead of 3.
+2. **Bug found by measuring.** 440 weak tracks had *zero* clean pictures. The
+   tracker reports a smoothed box, so a person's own detection often overlapped
+   it by less than the 0.9 used to recognise "itself", and the person counted
+   as covering themselves. Fixed by taking the best-overlapping detection as
+   their own. This is why every change is measured, not assumed.
+
+**Visual check** of the 8 identities seen in the most cameras (one picture per
+camera; the contact sheet is not stored in the repository because it shows
+real people). Consistent across cameras: #3, #4, #5, #13, #124. Unclear
+(backlit or back views): #16, #26. **Probably a wrong merge: #1** (a yellow bag
+in one camera, a blue bag in another). So step 1 reduces mistakes but does not
+remove them; that is what the human check of "possible" sightings and the
+training in step 4 are for.
+
+**Important observation about the footage.** The 7 cameras overlap: they film
+the same plaza, so one person is often visible in 4–6 cameras at once. Seeing
+someone in many cameras at the same moment is therefore normal here, not a sign
+of merging. The footage closely resembles the public **WILDTRACK** dataset
+(ETH Zurich, 7 overlapping cameras). If it is WILDTRACK, its official
+multi-camera labels (first ~200 s) can serve as a real answer key for step 2.
+
+**Speed.** ~0.33× real time: a 7-camera, 35-minute recording takes about
+1 h 45 min (the old setup: about 45 min). Accepted, because reliable results
+come first; the placement planner put the detector on the NPU.
+
+---
+
+## Glossary
+
+- **Precision**: of the things the system said, how many were right.
+  "Of the sightings labelled #2, what share really are #2?"
+- **Recall**: of the things that exist, how many the system found.
+  "Of all the times #2 was on camera, what share did we find?"
+- **F1**: `2 × precision × recall / (precision + recall)`. High only when both
+  are high, so you cannot game it by being very cautious or very greedy.
+- **Threshold**: the distance below which two pictures are called "the same
+  person". Lower = stricter: fewer wrong merges (higher precision) but more
+  missed links (lower recall). Choosing it is a trade-off, made with data.
+- **False-match rate (FMR)**: share of different-person pairs that the
+  threshold would wrongly accept. Our *strict* threshold allows 1%.
+- **Cosine distance**: how different two appearance vectors are, 0 = identical
+  direction, 1 = unrelated. Each Re-ID model has its own scale.
+- **AUC**: chance that a random same-person pair is closer than a random
+  different-person pair. 1.0 = perfect separation, 0.5 = coin flip.
+  Threshold-free, so good for comparing models.
+- **Rank-1**: for a query picture, is the correct person the closest one in the
+  gallery? Share of queries where yes.
+- **mAP (mean average precision)**: like Rank-1 but also rewards putting the
+  correct person near the top when not first.
+- **IDF1**: tracking metric: the F1 of "the right ID on the right person over
+  time". The main number for "did we follow them correctly?" (needs labels).
+- **ID switch**: a moment the ID jumps from one real person to another.
+- **Teacher / pseudo-ground-truth**: a stronger model's output used as the
+  answer key when no human labels exist yet. Useful for ranking, not proof.
+- **Tracklet**: a short, clean piece of one person's track inside one camera.
+- **Anchor**: a reference picture of a person that is never thrown away.

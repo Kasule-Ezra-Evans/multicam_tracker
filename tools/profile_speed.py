@@ -3,7 +3,7 @@
 
 Benchmarks each pipeline stage in isolation on a 1080p frame/video:
 decode (read vs grab-skip), detection at several input sizes, person Re-ID,
-plate OCR, the Hungarian match itself, and replay frame access (open+seek per
+the Hungarian match itself, and replay frame access (open+seek per
 request vs a persistent sequential decoder). Prints a table and a verdict.
 
 Usage:
@@ -24,7 +24,6 @@ import numpy as np  # noqa: E402
 from multicam.video import frame_at  # noqa: E402
 from multicam.detectors import YoloOnnxDetector  # noqa: E402
 from multicam.reid import OsnetOnnxReID  # noqa: E402
-from multicam.ocr import RapidOcrEngine  # noqa: E402
 from multicam.matching import Gallery  # noqa: E402
 from multicam.registry import load_registry, get_model, weights_path  # noqa: E402
 
@@ -86,13 +85,8 @@ def main():
     crop = frame[300:800, 200:400]
     rows.append(("person ReID embed_track (1 crop)", timeit(lambda: reid.embed_track([crop]), repeats=3)))
 
-    # Plate OCR on a crop.
-    ocr = RapidOcrEngine()
-    plate = frame[700:760, 220:400]
-    rows.append(("plate OCR (RapidOCR, 1 crop)", timeit(lambda: ocr.read(plate), repeats=3)))
-
     # The Hungarian match alone (should be tiny).
-    gallery = Gallery(0.4, 0.05, 5, 1800)
+    gallery = Gallery(0.3, 0.4)
     gallery.seed(np.random.rand(512).astype("float32"), 0.0, global_id=1)
     emb = np.random.rand(512).astype("float32")
     rows.append(("Hungarian match (1 track)", timeit(lambda: gallery.match_tracks(
@@ -109,8 +103,8 @@ def main():
     for name, ms in rows:
         print(f"{name:38s} {ms:10.1f}")
     print("\nInterpretation: the largest rows are where optimisation pays off.")
-    print("Note: in run logs, Re-ID + plate/OCR are timed inside the 'matching' stage,")
-    print("so a big 'matching' number usually means embedding/OCR cost, not the Hungarian match.")
+    print("Note: in run logs, Re-ID is timed inside the 'matching' stage,")
+    print("so a big 'matching' number usually means embedding cost, not the Hungarian match.")
 
 
 if __name__ == "__main__":

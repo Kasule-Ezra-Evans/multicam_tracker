@@ -16,7 +16,6 @@ fastapi==0.162.2
 uvicorn==0.54.0
 python-multipart==0.0.33
 pydantic==2.14.3
-rapidocr-onnxruntime==1.4.4
 openvino==2026.4.1          # Intel iGPU/NPU inference; app falls back to CPU without it
 av==18.1.0                  # keyframe-only video decoding (PyAV); app falls back to OpenCV without it
 pytest==9.2.0
