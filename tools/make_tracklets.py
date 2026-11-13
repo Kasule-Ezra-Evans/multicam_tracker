@@ -72,6 +72,8 @@ def overlaps_someone(box, others, threshold):
 
 def plan_windows(args, duration):
     """[(window name, block, start second)] for the run."""
+    if args.starts:  # explicit training windows (e.g. the unlabelled gaps between labelled windows)
+        return [(f"auto{i + 1:02d}", "train", float(v)) for i, v in enumerate(args.starts.split(",")) if v.strip()]
     if args.windows:
         fractions = [float(f) for f in args.windows.split(",") if f.strip()]
         return [(f"w{i}", "train", max(0.0, min(duration - args.seconds, duration * f)))
@@ -155,6 +157,8 @@ def main():
     parser.add_argument("--seconds", type=float, default=60.0, help="length of each window")
     parser.add_argument("--windows", default=None,
                         help="old mode: window starts as fractions of the recording (all 'train')")
+    parser.add_argument("--starts", default=None,
+                        help="explicit window starts in seconds, all in the training block (e.g. 90,270)")
     parser.add_argument("--train", default="0,22", help="train block, minutes")
     parser.add_argument("--val", default="24,28", help="validation block, minutes")
     parser.add_argument("--test", default="30,35", help="test block, minutes")

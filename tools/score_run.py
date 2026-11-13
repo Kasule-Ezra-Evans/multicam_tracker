@@ -42,18 +42,18 @@ def iou(a, b):
     return inter / union if union > 0 else 0.0
 
 
-def labelled_test(ds):
-    """tracklet -> person for done TEST windows (after cross-window merges)."""
+def labelled_test(ds, block="test"):
+    """tracklet -> person for done windows of one block (after cross-window merges)."""
     identities, _ = ds.identities()
     out = {}
     for person, ident in identities.items():
-        if ident["block"] == "test":
+        if ident["block"] == block:
             for name in ident["tracklets"]:
                 out[name] = person
     return out
 
 
-def analyse(ds, label_of, name, reid=None):
+def analyse(ds, label_of, name, reid=None, thresholds=None):
     """Run the app (current defaults) on just the labelled test windows."""
     from multicam.config import load_config
     from multicam.pipeline import Pipeline
@@ -67,14 +67,15 @@ def analyse(ds, label_of, name, reid=None):
     workspace = json.loads((ROOT / "data" / "workspace.json").read_text(encoding="utf-8"))
     cameras = [dict(c, info=probe_video(c["path"])) for c in workspace["cameras"]]
     config = load_config(overrides={"time_windows": [[a - 5.0, b + 5.0] for a, b in spans], "motion_gate": False,
-                                            "reid": reid})
+                                            "reid": reid, "threshold_experiment": thresholds})
     run_dir = ROOT / "runs" / f"{name}_{time.strftime('%Y%m%d_%H%M%S')}"
-    print(f"Analysing {len(spans)} test windows with the current app settings -> {run_dir.name}", flush=True)
+    print(f"Analysing {len(spans)} labelled windows -> {run_dir.name}", flush=True)
     Pipeline(config, cameras, run_dir=run_dir).run()
     return run_dir
 
 
-def score(ds, label_of, run_dir):
+def match_tracklets(ds, label_of, run_dir):
+    """tracklet -> the app's track key (majority of IoU >= 0.5 box matches), and the identity rows."""
     run_dir = Path(run_dir)
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     camera_id = {v.get("name"): v["camera_id"] for v in manifest.get("videos", [])}
@@ -89,7 +90,7 @@ def score(ds, label_of, run_dir):
         if row["tracklet"] in label_of:
             crops[row["tracklet"]].append((float(row["time"]), [float(row[k]) for k in ("x1", "y1", "x2", "y2")]))
 
-    assigned = {}  # tracklet -> (gid, confident)
+    keys = {}
     for name, items in crops.items():
         cam = camera_id.get(ds.tracklets[name]["camera"])
         votes = Counter()
@@ -104,10 +105,17 @@ def score(ds, label_of, run_dir):
             if key and key in identities:
                 votes[key] += 1
         if votes:
-            key = votes.most_common(1)[0][0]
-            row = identities[key]
-            level = row.get("level") or ("possible" if row.get("uncertain") == "True" else "strong")
-            assigned[name] = (row["global_id"], level != "possible")
+            keys[name] = votes.most_common(1)[0][0]
+    return keys, identities
+
+
+def score(ds, label_of, run_dir):
+    keys, identities = match_tracklets(ds, label_of, run_dir)
+    assigned = {}  # tracklet -> (gid, confident)
+    for name, key in keys.items():
+        row = identities[key]
+        level = row.get("level") or ("possible" if row.get("uncertain") == "True" else "strong")
+        assigned[name] = (row["global_id"], level != "possible")
 
     names = sorted(assigned)
     result = {"labelled_tracklets": len(label_of), "matched_to_app": len(assigned)}
@@ -142,14 +150,20 @@ def main():
     parser.add_argument("--analyse", action="store_true", help="run the app on the test windows first")
     parser.add_argument("--name", default="answer_key")
     parser.add_argument("--reid", default=None, help="Re-ID model for --analyse (default: the app's choice)")
+    parser.add_argument("--block", choices=["val", "test"], default="test",
+                        help="which labelled minutes to score: val while choosing, test once at the end")
+    parser.add_argument("--thresholds", default=None,
+                        help="experiment only, e.g. {\"strict\": 0.55} (default: the model's calibrated values)")
     args = parser.parse_args()
     ds = get_dataset(args.dataset)
-    label_of = labelled_test(ds)
+    label_of = labelled_test(ds, args.block)
     if not label_of:
-        sys.exit("No finished TEST windows yet: label them in the app (Label people) first.")
-    run_dir = analyse(ds, label_of, args.name, args.reid) if args.analyse or not args.run else Path(args.run)
+        sys.exit(f"No finished {args.block} windows yet: label them in the app (Label people) first.")
+    thresholds = json.loads(args.thresholds) if args.thresholds else None
+    run_dir = analyse(ds, label_of, args.name, args.reid, thresholds) if args.analyse or not args.run else Path(args.run)
     result = score(ds, label_of, run_dir)
     result["run"] = Path(run_dir).name
+    result["block"], result["thresholds"] = args.block, thresholds
     print(json.dumps(result, indent=1))
     out = ds.folder / "app_scores.json"
     history = json.loads(out.read_text()) if out.exists() else []

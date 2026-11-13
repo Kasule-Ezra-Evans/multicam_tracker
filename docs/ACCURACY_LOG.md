@@ -204,6 +204,34 @@ one worst pair is fragile. The next calibration should use the human labels at
 a fixed false-match rate. The model stays in the registry as
 `person_reid_retail_0277_ours` for experiments only (not in the auto choice).
 
+### Measurement 8: are the app's link thresholds the bottleneck? (validation minutes)
+
+`tools/score_run.py --block val --analyse` (run `val_baseline_20261113_191245`,
+the app exactly as it is) and `tools/link_diagnosis.py --block val`:
+
+| Validation minutes, cross-camera | Precision | Recall | F1 | True links |
+|---|---|---|---|---|
+| App today (confident links) | **1.000** | **0.842** | **0.914** | 221 |
+
+Why the 35 missed links were missed (distance between the two app tracks):
+
+| Cause | Visible at once | One after the other |
+|---|---|---|
+| too different (above "possible", 0.64) | 4 | 24 |
+| not certain (between strict 0.46 and 0.64) | 3 | 4 |
+
+A plain distance threshold on these track pairs keeps precision 1.000 up to
+0.475 (recall 0.774 → 0.778) and falls below 0.99 from 0.50. Different people
+already start at 0.68 (1% of pairs), so the 28 "too different" links cannot be
+reached by any safe threshold.
+
+**Decision: no threshold change, and no test look spent on one.** The app is
+already at precision 1.0 on validation; what it misses are people whose
+appearance changes between cameras (mostly walking from one view to another).
+Only a better Re-ID model or a camera-layout (time between cameras) rule can
+reach those. The test minutes are harder (recall 0.51 there vs 0.84 here), but
+tuning on them would turn the test into a second validation set.
+
 Engineering note: the final-test step first crashed in the resume code (the saved
 random-number state was mapped to the GPU; `torch.set_rng_state` needs a CPU
 tensor). Fixed with `.cpu()`; training itself was unaffected.

@@ -349,6 +349,12 @@ class Pipeline:
             "margin": float(calibrated.get("margin", config.get("margin_threshold", 0.05))),
             "source": "calibrated" if calibrated else "config",
         }
+        # Experiments only (tools/score_run.py --thresholds): try other values
+        # without editing the registry. Never set from the web app (managed key).
+        experiment = config.get("threshold_experiment") or {}
+        if experiment:
+            self.thresholds.update({k: float(v) for k, v in experiment.items() if k in self.thresholds})
+            self.thresholds["source"] = "experiment"
         self.person_gallery = Gallery(
             self.thresholds["strict"], self.thresholds["possible"], self.thresholds["margin"],
             config.get("embeddings_per_id", 5), config.get("gallery_ttl_seconds", 1800),
