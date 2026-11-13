@@ -499,3 +499,33 @@ models:
       margin: 0.06
       source: tools/reid_benchmark.py on first_try
       dprime: 8.413
+  person_reid_retail_0277_ours:
+    name: person_reid_retail_0277_ours
+    type: reid
+    domain: person
+    architecture: omz_person_reid
+    backend: openvino_ir
+    weights: models/reid/person-reidentification-retail-0277.xml
+    url: https://docs.openvino.ai/2023.3/omz_models_model_person_reidentification_retail_0277.html
+    download_url: https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0277/FP32/person-reidentification-retail-0277.xml
+    trained_on: Intel 0277 (frozen) + our linear layer trained on ug_plaza_v1 (175
+      people), training/train_adapter.py
+    licence: Apache-2.0
+    status: ready
+    params: null
+    notes: 'Experiment, not the app''s default: Intel 0277 + a layer trained on our
+      people. Test pictures: mAP 0.957 vs 0.954. Whole app: cross-camera recall 0.15
+      vs 0.51 (its strict threshold calibrates to 0.31). See docs/ACCURACY_LOG.md,
+      Measurement 7.'
+    input_format: bgr255
+    category: download
+    sha256: 5adcc4ff114737479ee16c1a7f525a7e8e1487d86c7ee7a1b50fcd68ee71f596
+    size_mb: 0.45
+    adapter: models/adapters/person_reid_retail_0277_ug_plaza_v1.npz
+    thresholds:
+      strict: 0.31
+      possible: 0.65
+      switch: 0.41
+      margin: 0.092
+      source: tools/reid_benchmark.py on first_try
+      dprime: 10.371

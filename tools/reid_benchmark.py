@@ -72,7 +72,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from multicam.registry import load_registry, weights_path  # noqa: E402
-from multicam.reid import OsnetOnnxReID  # noqa: E402
+from multicam.reid import OsnetOnnxReID, adapter_path  # noqa: E402
 
 
 def l2n(matrix):
@@ -243,7 +243,8 @@ def main():
         if wanted and name not in wanted:
             continue
         try:
-            model = OsnetOnnxReID(path, device=args.device, input_format=input_format)
+            model = OsnetOnnxReID(path, device=args.device, input_format=input_format,
+                                  adapter=adapter_path(load_registry()["models"].get(name, {})))
             row = dict(model=name, device=model.device,
                        **evaluate(model, names, halves, groups, negatives, tracklets, cache))
         except Exception as error:  # one broken model must not stop the comparison

@@ -128,16 +128,81 @@ pictures against 1,170 gallery pictures, cross-camera only.
 |---|---|---|---|
 | osnet_x0_25 (original) | 0.719 | 0.654 | 2.56 |
 | OSNet-AIN x1.0, before training | 0.938 | 0.815 | 2.67 |
-| OSNet-AIN x1.0, after our training (round 5) | pending (Colab final test) | | |
+| OSNet-AIN x1.0, after our training (`ain_ft_v1`, round 5) | 0.750 | 0.742 | 2.96 |
+| OSNet-AIN x1.0, only conv4 + conv5 learn (`ain_partial_v2`, 15 rounds, best round 5, val mAP 0.800) | 0.781 | 0.798 | 2.99 |
 | **Intel 0277 (app's model)** | **0.969** | **0.954** | **3.70** |
 
 The ranking on the test people matches validation: Intel 0277 is best, and the
 original osnet_x0_25 is clearly worst.
 
-**Decision:** the app keeps Intel 0277. Training on our data raised OSNet-AIN by
-+0.13 mAP on validation, but it has not overtaken Intel 0277. The next steps are
+**The validation gain did not generalise.** On validation, fine-tuning raised
+OSNet-AIN's mAP from 0.741 to 0.871. On the test people (scored once, never used
+for any choice) the same model is *worse* than before training (0.815 → 0.742;
+Rank-1 0.938 → 0.750). Partial fine-tuning (experiment A, aimed at the
+overfitting) is also below the start (0.798). d′ rises slightly (2.67 → 2.96), so
+the classes separate a little more on average while the right person is ranked
+first less often. Causes: 175 training people (66 in 2+ cameras) are memorised
+within 5 rounds; 26 validation queries are too few to choose a round that
+generalises; narrowing a 4,101-person model to 175 people loses general knowledge.
+Experiment B (full fine-tuning, lr 1e-4) did not run: the Colab session ended
+after experiment A.
+
+**Decision:** the app keeps Intel 0277. The next steps are
 more labelled people (only 8 of the 22 training minutes are labelled), training on
 our data together with MSMT17, distillation from Intel 0277, and 3 seeds for error bars.
+
+### Measurement 7: our own layer on top of Intel 0277 (laptop, no GPU)
+
+Intel 0277 is the best model here but is published for inference only, so it
+cannot be retrained. Instead it is frozen and a layer is trained on top
+(`training/extract_features.py`, then `training/train_adapter.py`): Intel's 256
+numbers per picture (and its mirror image) are saved once (2.5 minutes on the
+iGPU), then each option trains in seconds on the 175 training people.
+
+| Option (learned from training people only) | Val Rank-1 | Val mAP | Val d′ |
+|---|---|---|---|
+| none (Intel 0277 as it is; must reproduce 0.928) | 0.923 | 0.928 | 4.01 |
+| center (subtract our cameras' mean feature) | 0.923 | 0.927 | 4.03 |
+| whiten, shrinkage 0.3 / 1 / 3 | 1.000 | 0.967 / 0.975 / 0.973 | 3.70 / 3.86 / 3.98 |
+| linear + triplet, margin 0.1, decay 1e-3 (**chosen**, round 7) | 1.000 | **0.986** | 3.98 |
+| linear + triplet, margin 0.2, decay 1e-3 | 1.000 | 0.985 | 4.08 |
+| linear + triplet, margin 0.1, decay 1e-2 | 1.000 | 0.953 | 3.88 |
+
+The rule was fixed before looking at the test people: test only the validation winner.
+
+| Test people, scored once | Rank-1 | mAP | d′ |
+|---|---|---|---|
+| Intel 0277 as it is | 0.969 | 0.954 | 3.69 |
+| Intel 0277 + our layer | 0.969 | 0.957 | 3.89 |
+
+**Lesson (winner's curse):** the validation gain (+0.058 mAP) shrank to +0.003 on
+test. Choosing the best of 8 options on 26 validation queries flatters the
+winner. That is why the test people exist and are scored once.
+
+Calibration on the app's footage (`tools/reid_benchmark.py`, same rules as step 1):
+recalibrating Intel 0277 reproduced its thresholds exactly (0.46 / 0.64 / 0.41 /
+0.087). With our layer: strict **0.31**, possible 0.65, switch 0.41, margin 0.092,
+d′ 10.37 (Intel alone: 10.80). One different-person pair came closer, so the strict
+threshold dropped.
+
+**Whole app on the 3 test minutes** (`tools/score_run.py --analyse --reid person_reid_retail_0277_ours`,
+run `answer_key_ours_20261113_150910`; everything else identical to Measurement 5):
+
+| Cross-camera, confident links | Precision | Recall | F1 | App's links |
+|---|---|---|---|---|
+| Intel 0277 (Measurement 5) | 0.976 | **0.513** | **0.672** | 42 |
+| Intel 0277 + our layer | 1.000 | 0.150 | 0.261 | 12 |
+
+Same camera, "possible" included: 0.937 → 0.974 F1 (recall 0.88 → 0.95), but
+cross-camera matching is what this work is for.
+
+**Decision: the app keeps Intel 0277 alone.** The layer barely changes picture
+matching, but the app's strict threshold is set by the single closest
+different-person pair, and that one pair moved closer (0.46 → 0.31), which cut
+confident cross-camera links from 42 to 12. Lesson: a threshold rule based on
+one worst pair is fragile. The next calibration should use the human labels at
+a fixed false-match rate. The model stays in the registry as
+`person_reid_retail_0277_ours` for experiments only (not in the auto choice).
 
 Engineering note: the final-test step first crashed in the resume code (the saved
 random-number state was mapped to the GPU; `torch.set_rng_state` needs a CPU

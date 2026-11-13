@@ -29,9 +29,16 @@ class OsnetOnnxReID:
     """
 
     def __init__(self, weights, input_hw=(256, 128), threads=0, device="cpu", precision="f16",
-                 input_format="imagenet_rgb"):
+                 input_format="imagenet_rgb", adapter=None):
         self.runner = ModelRunner(weights, device=device, threads=threads,
                                   flexible_batch=True, precision=precision)
+        # Optional layer trained on OUR people on top of the frozen model
+        # (training/train_adapter.py): y = normalize((x - mean) @ M + bias).
+        self.adapter = None
+        if adapter:
+            saved = np.load(adapter)
+            self.adapter = (saved["mean"].astype(np.float32), saved["M"].astype(np.float32),
+                            saved["bias"].astype(np.float32))
         # imagenet_rgb: RGB, /255, ImageNet mean/std (OSNet exports).
         # bgr255: raw BGR 0-255, normalisation built into the model (Intel OMZ).
         self.input_format = input_format
@@ -64,8 +71,12 @@ class OsnetOnnxReID:
             return np.zeros((0, self.dim or 512), dtype=np.float32)
         out = self.runner.run_batched(self._preprocess(crops)).astype(np.float32)
         self.dim = out.shape[1]
-        norms = np.linalg.norm(out, axis=1, keepdims=True)
-        return out / np.maximum(norms, 1e-12)
+        out = out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12)
+        if self.adapter is not None:
+            mean, matrix, bias = self.adapter
+            out = (out - mean) @ matrix + bias
+            out = out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12)
+        return out
 
     def embed_track(self, crops):
         """Average a track's crop embeddings into one L2-normalised vector."""
@@ -165,6 +176,14 @@ class StubReID:
         return l2_normalize(embeddings.mean(axis=0)) if len(embeddings) else None
 
 
+def adapter_path(entry):
+    """Path of the entry's trained layer (registry key 'adapter'), or None."""
+    if not entry.get("adapter"):
+        return None
+    from .config import PROJECT_ROOT
+    return str(PROJECT_ROOT / entry["adapter"])
+
+
 def build_reid(entry, config, domain="person"):
     """Create an embedder from a registry entry."""
     from .registry import weights_path
@@ -185,4 +204,5 @@ def build_reid(entry, config, domain="person"):
                          threads=config.get("reid_threads", config.get("threads", 0)),
                          device=config.get("device", "cpu"),
                          precision=config.get("gpu_precision", "f16"),
-                         input_format=entry.get("input_format", "imagenet_rgb"))
+                         input_format=entry.get("input_format", "imagenet_rgb"),
+                         adapter=adapter_path(entry))

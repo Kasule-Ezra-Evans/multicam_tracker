@@ -304,6 +304,7 @@ def main():
         state = torch.load(out / "best.pth", map_location=device, weights_only=False)
         model.load_state_dict(state["model"])
         summary["test"] = score("test")
+        (out / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")  # keep the score even if export fails
         print(f"TEST (scored once, best epoch {best['epoch']}): {summary['test']}")
         model.eval().cpu()
         model.classifier = torch.nn.Identity()
