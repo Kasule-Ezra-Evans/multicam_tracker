@@ -6,6 +6,144 @@ bottom if a metric is unfamiliar.
 
 ---
 
+## 2026-11-13 · Steps 2–4: our own labelled data, the answer key, first training
+
+### The dataset we built (step 3)
+
+Source: the 7-camera plaza recording (a public dataset). Cut into clean
+single-person pieces ("tracklets") by `tools/make_tracklets.py` (YOLO11m @ 960,
+ByteTrack, 6 frames/s, a piece ends whenever someone overlaps the person).
+
+**Split by time, with gaps, so test people are never trained on:**
+
+| Set | Minutes of the recording | Windows (1 min each) | People | Seen in 2+ cameras | Pictures |
+|---|---|---|---|---|---|
+| Training | 0–22 | 8 | 175 | 66 | 11,503 |
+| (gap) | 22–24 | – | – | – | – |
+| Validation | 24–28 | 2 | 38 | 10 | 1,222 |
+| (gap) | 28–30 | – | – | – | – |
+| Test | 30–35 | 3 | 38 | 13 | 1,202 |
+
+**How the labels were made** (about 1 hour of human time in total):
+
+1. The app proposed groups per window (Intel 0277 distance below its strict
+   threshold, never joining two pieces seen at once in one camera).
+2. The labeller answered one question at a time, "are these the same
+   person?": 1,240 answers over the 13 windows.
+3. A **second look** at all 108 joins ("are these two groups one person?",
+   the answers that can merge two people): 8 were separated again.
+4. A **lookalike check** across windows: 1,470 pairs decided (278 same).
+   Same person in two windows of one set: joined (190). Same person in two
+   different sets: a **leak**, so the person was removed from the later set
+   (**51 people removed** from validation/test).
+
+Quality control: a visual spot check of the 13 test-window joins before the
+second look found about 2 wrong ones; the second look exists because of that.
+
+Known bias, stated honestly: the first guesses came from Intel 0277, and a
+human correcting guesses tends to accept borderline ones. This can favour
+Intel 0277 a little in every comparison below.
+
+### Measurement 4: Re-ID models on OUR validation people (the "before")
+
+Cross-camera only (a match in the same camera does not count), Market-1501
+protocol, `tools/eval_reid_dataset.py`. 26 query pictures, 1,196 gallery.
+
+| Model | Rank-1 | mAP | d′ |
+|---|---|---|---|
+| osnet_x0_25 (the app's original model) | 0.846 | 0.730 | 2.78 |
+| **Intel person-reidentification-retail-0277 (step 1 choice)** | **0.923** | **0.928** | **4.01** |
+| OSNet-AIN x1.0 MSMT17, before our training | 0.731 | 0.741 | 3.40 |
+
+The step 1 model change (osnet_x0_25 → Intel 0277) is now confirmed on
+human-labelled, cross-camera data: mAP 0.73 → 0.93.
+
+### Measurement 5: the whole app against the answer key (step 2)
+
+`tools/score_run.py --analyse`: the app (step 1 settings: YOLO11m @ 960,
+Intel 0277 with calibrated thresholds) analysed the 3 test minutes
+(run `answer_key_step1_20261113_125849`). Each of the 105 labelled test pieces
+was matched to the app's box at the same moment (all 105 matched). Then every
+pair of pieces is a link the app made or not, compared with the labels.
+
+| Pairs of pieces | Precision | Recall | F1 | True links | App's links |
+|---|---|---|---|---|---|
+| **Different cameras, confident links only** | **0.976** | **0.513** | **0.672** | 80 | 42 |
+| Different cameras, "possible" included | 0.932 | 0.513 | 0.661 | 80 | 44 |
+| Same camera, confident | 1.000 | 0.847 | 0.917 | 177 | 150 |
+| Same camera, "possible" included | 1.000 | 0.881 | 0.937 | 177 | 156 |
+
+How to read it: when the app links two sightings in different cameras it is
+right 41 times out of 42, but it finds only about half of the true links. That
+is the deliberate step 1 trade-off (a wrong link, like #2 jumping to a
+stranger, is worse than a missed one). The way to raise recall without losing
+precision is a Re-ID model that separates people better on these cameras:
+exactly what the training below is for.
+
+Small numbers: 80 true cross-camera links, so a 95% interval on the 0.51
+recall is 0.40–0.62 and on the 0.976 precision 0.88–1.00 (Wilson intervals).
+Report them as "about half" and "about 19 in 20 or better".
+
+### Measurement 6: the first training run (step 4)
+
+**Run `ain_ft_v1`** (Google Colab, Tesla T4, 13:24–14:04, about 1 minute per round),
+`training/train_osnet.py` through `training/colab_train.ipynb`:
+
+| Setting | Value | Why |
+|---|---|---|
+| Starting model | OSNet-AIN x1.0, MSMT17 (4,101 people, 15 cameras) | transfer learning; open and trainable (Intel 0277 is inference-only) |
+| Pictures | 256 × 128 | OSNet's pre-training size, standard for Re-ID |
+| Loss | cross-entropy (label smoothing 0.1) + batch-hard triplet (margin 0.3) | identity + distance; the standard strong Re-ID baseline |
+| Batch | P 16 people × K 4 pictures | triplet needs positives and negatives in every batch |
+| Optimiser | Adam (AMSGrad), lr 3e-4, weight decay 5e-4 | torchreid default; small enough to keep the pre-trained knowledge |
+| Schedule | warm-up 3 rounds, cosine to 0 at round 40 | gentle start, smooth settling |
+| Frozen start | rounds 1–2 train only the new 175-person layer | its random start would otherwise damage the network |
+| Augmentation | flip, pad + crop, colour jitter, random erasing 0.5 | variety from few pictures; erasing imitates people walking in front |
+| Selection | best validation mAP (round 0 = starting model counts) | early stopping on validation; test scored once |
+
+| Round | Loss | Val Rank-1 | Val mAP | Val d′ |
+|---|---|---|---|---|
+| 0 (before) | – | 0.731 | 0.741 | 3.39 |
+| 1–2 (new layer only) | 5.13 → 3.72 | 0.846 | 0.779 → 0.764 | 2.7 |
+| **5 (best, kept)** | 0.93 | **0.923** | **0.871** | **3.66** |
+| 10 | 0.88 | 0.885 | 0.783 | 3.22 |
+| 20 | 0.86 | 0.885 | 0.833 | 3.28 |
+| 40 (last) | 0.85 | 0.923 | 0.844 | 3.31 |
+
+Reading it: the loss reached its floor (about 0.84 is the minimum possible
+with label smoothing 0.1 over 175 classes) by round 6, while validation peaked at
+round 5. The model memorised the 175 training people quickly (overfitting); the
+cure is more labelled cross-camera people, not more rounds.
+
+**Laptop comparison** (`ain_partial_v1`, CPU, only conv4 + conv5 learn, 60
+batches per round): 17–24 minutes per round; best val mAP 0.766 after 4 rounds;
+stopped. Same work on the T4 is many times faster, which is why training is on Colab.
+
+**Test people (scored once, never used for any choice):**
+
+Same tool as Measurement 4 (`tools/eval_reid_dataset.py --split test`): 32 query
+pictures against 1,170 gallery pictures, cross-camera only.
+
+| Model | Test Rank-1 | Test mAP | Test d′ |
+|---|---|---|---|
+| osnet_x0_25 (original) | 0.719 | 0.654 | 2.56 |
+| OSNet-AIN x1.0, before training | 0.938 | 0.815 | 2.67 |
+| OSNet-AIN x1.0, after our training (round 5) | pending (Colab final test) | | |
+| **Intel 0277 (app's model)** | **0.969** | **0.954** | **3.70** |
+
+The ranking on the test people matches validation: Intel 0277 is best, and the
+original osnet_x0_25 is clearly worst.
+
+**Decision:** the app keeps Intel 0277. Training on our data raised OSNet-AIN by
++0.13 mAP on validation, but it has not overtaken Intel 0277. The next steps are
+more labelled people (only 8 of the 22 training minutes are labelled), training on
+our data together with MSMT17, distillation from Intel 0277, and 3 seeds for error bars.
+
+Engineering note: the final-test step first crashed in the resume code (the saved
+random-number state was mapped to the GPU; `torch.set_rng_state` needs a CPU
+tensor). Fixed with `.cpu()`; training itself was unaffected.
+
+
 ## 2026-11-12 · Step 1: reliable tracking with the models we have
 
 ### The problem we started from

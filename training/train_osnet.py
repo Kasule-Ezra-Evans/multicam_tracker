@@ -100,6 +100,11 @@ def main():
     parser.add_argument("--warmup", type=int, default=3, help="epochs of linear learning-rate warm-up")
     parser.add_argument("--freeze-epochs", type=int, default=2,
                         help="first epochs train only the new per-person layer (protects the pretrained model)")
+    parser.add_argument("--trainable", default="all",
+                        help="blocks that learn after the frozen epochs: 'all', or e.g. 'conv4,conv5' "
+                             "(partial fine-tuning: faster, less overfitting with few people)")
+    parser.add_argument("--val-flip", type=int, default=1,
+                        help="1 = average each picture with its mirror image when scoring validation (slower)")
     parser.add_argument("--p", type=int, default=16, help="people per batch")
     parser.add_argument("--k", type=int, default=4, help="pictures per person per batch")
     parser.add_argument("--margin", type=float, default=0.3, help="triplet margin")
@@ -205,7 +210,7 @@ def main():
         scaler.load_state_dict(state["scaler"])
         start_epoch, best, history = state["epoch"] + 1, state["best"], state["history"]
         random.setstate(state["python_rng"])
-        torch.set_rng_state(state["torch_rng"])
+        torch.set_rng_state(state["torch_rng"].cpu())  # saved on the GPU device by map_location
         print(f"resumed after epoch {state['epoch']} (best so far: epoch {best['epoch']}, mAP {best['mAP']})")
 
     def features(items):
@@ -215,7 +220,9 @@ def main():
         with torch.no_grad():
             for images, _, cam in loader:
                 images = images.to(device)
-                f = model(images) + model(torch.flip(images, dims=[3]))  # flip-averaged
+                f = model(images)
+                if args.val_flip or args.final_test:
+                    f = f + model(torch.flip(images, dims=[3]))  # flip-averaged
                 feats.append(F.normalize(f, dim=1).cpu())
                 cams.append(cam)
         ids = [p for _, p, _ in items]
@@ -249,8 +256,10 @@ def main():
         for group in optimizer.param_groups:
             group["lr"] = lr_at(epoch - 1)
         frozen = epoch <= args.freeze_epochs
+        learn = ("classifier",) if frozen else (None if args.trainable == "all" else
+                                                tuple(args.trainable.split(",")) + ("fc", "classifier"))
         for name, parameter in model.named_parameters():
-            parameter.requires_grad = (not frozen) or name.startswith("classifier")
+            parameter.requires_grad = learn is None or name.startswith(learn)
         model.train()
         started, total, batches = time.time(), 0.0, 0
         for images, labels, _ in loader:
