@@ -5,12 +5,17 @@ from pathlib import Path
 from fastapi import Body, HTTPException
 from fastapi.responses import FileResponse
 
-from ..labeling import DATASETS, get_dataset, list_datasets
+from ..labeling import DATASETS, cached_dataset, get_dataset, list_datasets
 from ..registry import get_model, load_registry
 
 
 def register(app, workspace):
     def dataset(name):
+        # Fast path: every question and picture asks for the dataset; reading the
+        # settings and the model registry each time cost ~0.5 s per request.
+        ready = cached_dataset(name)
+        if ready is not None:
+            return ready
         config = workspace.effective_config()
         reid_name = workspace.reid_name(config)
         entry = get_model(load_registry(), reid_name, "reid", "person") if reid_name else None

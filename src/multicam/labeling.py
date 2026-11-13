@@ -52,10 +52,18 @@ _LOCK = threading.Lock()
 _CACHE = {}
 
 
+def _automatic(folder):
+    """True for a dataset made only for automatic labels (never the page's default)."""
+    try:
+        return json.loads((folder / "plan.json").read_text(encoding="utf-8")).get("purpose") == "automatic labels"
+    except (OSError, ValueError):
+        return False
+
+
 def list_datasets():
-    """Labelling datasets, the newest train/val/test-planned one first."""
+    """Labelling datasets, the newest train/val/test-planned one first; automatic-label sets last."""
     folders = [f for f in DATASETS.glob("*") if (f / "tracklets.csv").exists()]
-    folders.sort(key=lambda f: (not (f / "plan.json").exists(), -f.stat().st_mtime))
+    folders.sort(key=lambda f: (not (f / "plan.json").exists(), _automatic(f), -f.stat().st_mtime))
     return [f.name for f in folders]
 
 
@@ -71,6 +79,18 @@ def get_dataset(name, embedder=None, model_name="model", thresholds=None):
             cached = _CACHE[name] = Dataset(folder, embedder, model_name, thresholds)
             cached.stamp = stamp
         return cached
+
+
+def cached_dataset(name):
+    """The already-loaded Dataset if its files have not changed, else None (cheap: one stat call)."""
+    folder = DATASETS / name
+    try:
+        stamp = (folder / "tracklets.csv").stat().st_mtime
+    except OSError:
+        return None
+    with _LOCK:
+        cached = _CACHE.get(name)
+        return cached if cached is not None and cached.stamp == stamp else None
 
 
 def _overlap(a, b):
