@@ -74,6 +74,8 @@ embeddings_per_id: 5       # recent views kept per identity (anchors are kept se
 gallery_ttl_seconds: 1800
 verify_seconds: 1.0        # how often a selected person's track is re-checked
 switch_confirmations: 2    # failed checks in a row before a track is split
+identity_merge: "on"       # after a run, join identities that are clearly one person (consolidate.py): on | off
+identity_merge_threshold: null   # "mean nearest" distance; null = the Re-ID model's strict threshold (0.46 for Intel 0277)
 camera_geometry: "auto"    # where/when evidence (models/geometry/*.json, tools/fit_camera_geometry.py): off | auto
 
 save_crops: false

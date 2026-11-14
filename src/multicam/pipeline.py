@@ -699,6 +699,20 @@ class Pipeline:
         if track["verify_fail"] >= int(self.config.get("switch_confirmations", 2)):
             self._split_track(track, job["now"], distance)
 
+    def _merge_identities(self):
+        """Join identities that are clearly one person, now that the run is over (consolidate.py)."""
+        setting = self.config.get("identity_merge", "on")
+        if setting in (None, False) or str(setting).strip().lower() in ("off", "false", "no", "0", ""):
+            return None
+        try:
+            from .consolidate import consolidate
+            # Same distance scale as the Re-ID model: by default its calibrated strict
+            # threshold (0.46 for Intel 0277; 0.40-0.45 chosen on the development minutes).
+            threshold = self.config.get("identity_merge_threshold") or self.thresholds["strict"]
+            return consolidate(self.run_dir, threshold=float(threshold), use_geometry=self.geometry is not None)
+        except Exception as error:  # never lose a finished run over this step
+            return {"error": str(error)}
+
     def _embedding_dim(self, embeddings):
         """Length of the Re-ID model's appearance vectors (256 for Intel 0277, 512 for OSNet).
 
@@ -1128,6 +1142,7 @@ class Pipeline:
                  "reid_worker_error": str(self.reid_worker.error) if self.reid_worker.error else None,
                  **self._execution_info()}
         extra["device"] = extra["detector_device"]
+        extra["identity_merge"] = self._merge_identities()
         summary = self.logger.write_summary(manifest, system_rows, extra)
         try:
             from .runindex import build_index
