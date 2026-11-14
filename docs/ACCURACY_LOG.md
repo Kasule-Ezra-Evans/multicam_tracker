@@ -325,6 +325,53 @@ Engineering note: the ONNX export failed on Colab (`onnx` package not installed
 in the new Colab image); the scores were already saved. Both notebooks now
 install `onnx` first.
 
+### Measurement 11: where and when (camera geometry) — decided before the test (2026-11-14)
+
+**Method.** Homographies between all 21 camera pairs, learned from labelled
+moments where one person is seen by two cameras at once (RANSAC; train01–08
+only; median error 2–10 px). Evidence, as log likelihood ratios converted to
+appearance-distance units with a logistic fit (k = 23.1): same spot at the same
+moment (< 0.1 body heights) −0.23; elsewhere at the same moment up to +0.11;
+reappearing on the spot −0.13; impossible walking speed up to +0.09. The app
+uses appearance distance − evidence for every rule; the same spot also lifts
+"already seen in another camera now". Off by default until measured.
+
+**Development set.** The 7 human-labelled minutes auto01–07 (never fitted or
+tuned on). They are much harder than validation: even clean labelled pieces of
+the same person in two cameras have median appearance distance 0.45 (0.32 on
+validation), so appearance alone finds only 30% of same-minute cross-camera
+links there (93% on validation minutes val01–02).
+
+Pairs of labelled pieces, cross-camera, confident links:
+
+| | Precision | Recall | F1 |
+|---|---|---|---|
+| Development, same minute: before → geometry | 0.973 → 0.956 | 0.297 → **0.433** | 0.456 → **0.596** |
+| Development, minutes apart | 0.767 → 0.797 | 0.153 → **0.326** | 0.256 → **0.463** |
+| Validation val01–03, all | 0.946 → 0.855 | 0.285 → **0.431** | 0.438 → **0.573** |
+
+Pair counts weight people by the square of their pieces, and val02 has only 8
+people (one person split in two moves its recall from 0.98 to 0.34), so the
+decision uses a per-person view as well:
+
+| | People in 2+ cameras | Extra cameras joined to the person's main ID | Purity of app IDs |
+|---|---|---|---|
+| Development: before → geometry | 96 | 0.482 → **0.552** | 0.989 → 0.978 |
+| Validation: before → geometry | 9 | 0.407 → **0.556** | 1.000 → 0.949 |
+
+The remaining wrong links on development look alike (median appearance
+distance 0.13) AND stand on the same spot; no stricter same-spot rule removes
+any of them without removing right links (likely crowd box mix-ups), so the
+rule is not tuned further.
+
+**Decision (before the test): `camera_geometry: auto` (on for videos the
+geometry file matches).** Both sets follow people across more cameras
+(+7 and +15 points) for about 1 point of purity on the larger set.
+
+Lessons: (1) validation was too small and too easy; a development set of 96
+people gave the reliable answer. (2) The app never merges two identities once
+created; a person split early stays split (one cause of "minutes apart" misses).
+
 
 ## 2026-11-12 · Step 1: reliable tracking with the models we have
 
