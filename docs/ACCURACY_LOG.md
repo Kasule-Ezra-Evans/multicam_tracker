@@ -274,6 +274,24 @@ of 204 automatic people, dropping 26 as possible test/validation people and 82
 as duplicates). Validation 54 people, test 39 people (40 query pictures),
 identical in all three.
 
+**Final round 2 datasets** (labelling finished, `tools/prepare_round2.py`):
+h15 263 training people / 22,604 pictures; h8 177 / 11,503; auto 177 + 55
+automatic. Validation 50 people (21 queries), test 38 people (38 queries,
+1,482 gallery), identical in all three; 75 people dropped as leaks.
+
+**Round 2 baseline: the models we already have, on the new test people**
+(`tools/eval_reid_dataset.py --data datasets/reid/ug_plaza_v2 --split test`; no
+choice is made from these):
+
+| Model | Test Rank-1 | Test mAP | Test d′ |
+|---|---|---|---|
+| osnet_x0_25 (original) | 0.763 | 0.700 | 2.37 |
+| OSNet-AIN x1.0, before training | 0.921 | 0.827 | 2.90 |
+| **Intel 0277 (app's model)** | **0.921** | **0.933** | **3.46** |
+
+The bar for round 2: beat OSNet-AIN's own 0.827 mAP (training helped instead of
+hurt), and ideally approach Intel 0277's 0.933.
+
 
 ## 2026-11-12 · Step 1: reliable tracking with the models we have
 
