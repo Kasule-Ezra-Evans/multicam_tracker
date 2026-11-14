@@ -560,10 +560,10 @@ models:
     licence: Apache-2.0 (Intel 0277) + MIT (OSNet); our fine-tuning on the public ug_plaza footage
     status: ready
     params: null
-    notes: 'Experiment, not the app''s default yet: equal-weight ensemble. Test people (38):
+    notes: 'The app''s default (2026-11-14): equal-weight ensemble. Test people (38):
       Rank-1 0.947, mAP 0.940, d'' 3.65 vs Intel 0277 alone 0.921 / 0.933 / 3.46
-      (docs/ACCURACY_LOG.md, Measurement 12). Needs its own thresholds and an app-level
-      check on people the round-2 model never saw.'
+      (Measurement 12). Whole app on a new site never tuned on: better on every measure,
+      same speed (Measurement 13).'
     category: export_elsewhere
     thresholds:
       strict: 0.35

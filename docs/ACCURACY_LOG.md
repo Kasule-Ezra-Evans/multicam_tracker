@@ -325,6 +325,36 @@ Engineering note: the ONNX export failed on Colab (`onnx` package not installed
 in the new Colab image); the scores were already saved. Both notebooks now
 install `onnx` first.
 
+### Measurement 13: the whole app on a NEW site, never tuned on (2026-11-14)
+
+**Data.** The user's own footage from a different place: two cameras that do
+NOT overlap (Old Gate 1, 1920×1080; Pilkington Parking, 3840×2160), five
+2-minute samples 18 minutes apart (`datasets/tracklets/newsite_test`), labelled
+by the user as a TEST-ONLY set (never trained, tuned or fitted on): 109 pieces,
+51 people, of whom only 4 walked between the two cameras. No choice in the app
+was made on this site; camera geometry does not apply (unknown site); joining
+identities is on. Decision rule fixed before scoring: the ensemble becomes the
+default if it wins.
+
+| New site | Intel 0277 alone | **Intel 0277 + our model** |
+|---|---|---|
+| Cross-camera: precision / recall | 1.000 / 0.444 (4 of 9 links) | **1.000 / 0.667 (6 of 9)** |
+| Same camera, samples 18 min apart: precision / recall | 0.545 / 0.500 | **0.750 / 0.500** |
+| Same camera, same sample: precision / recall | 0.936 / 0.837 | **0.946 / 0.862** |
+| Purity of app identities (per person) | 0.981 | **1.000** |
+| Wall time, 5 samples × 2 cameras | 608 s | **590 s** |
+
+**Decision: the ensemble is the app's default** (`PERSON_REID_PREFERENCE`).
+Better on every measure, same speed (detection, not Re-ID, sets the pace). The
+cross-camera gain rests on only 9 true links (4 people): a hint, not proof; the
+other rows rest on 36–123 links.
+
+Engineering notes: the first ensemble run crashed (its mixing weights were stored
+under `weights`, the registry's file-path key: renamed `member_weights`); the
+second ran on the CPU (device placement skipped a model without its own file:
+now placed by its heaviest member, on the iGPU). Accuracy was identical on both
+devices.
+
 ### Measurement 12: joining split identities, and two models together (2026-11-14)
 
 **Joining identities after a run** (`consolidate.py`, on by default). Study on

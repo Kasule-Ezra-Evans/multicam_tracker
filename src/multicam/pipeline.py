@@ -73,7 +73,9 @@ AUTO_PREFERENCE = {
 # Re-ID: best separation of different people on our footage first (d-prime,
 # tools/reid_benchmark.py); OSNet-AIN next (built for unseen cameras, and the
 # model we fine-tune in step 4).
-PERSON_REID_PREFERENCE = ["person_reid_retail_0277", "osnet_ain_x1_0_msmt17", "person_reid_retail_0286",
+# Intel 0277 + our round-2 model first: better on every measure on a site never
+# tuned on (docs/ACCURACY_LOG.md, Measurement 13), same speed on the iGPU.
+PERSON_REID_PREFERENCE = ["person_reid_ensemble_r2", "person_reid_retail_0277", "osnet_ain_x1_0_msmt17", "person_reid_retail_0286",
                           "osnet_x1_0_msmt17", "osnet_x0_25", "histogram_person"]
 
 
