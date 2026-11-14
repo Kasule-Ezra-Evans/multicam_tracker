@@ -58,7 +58,7 @@ def labelled_test(ds, block="test", windows=None):
     return out
 
 
-def analyse(ds, label_of, name, reid=None, thresholds=None, extra=None):
+def analyse(ds, label_of, name, reid=None, thresholds=None, extra=None, workspace=None):
     """Run the app (current defaults) on just the labelled test windows."""
     from multicam.config import load_config
     from multicam.pipeline import Pipeline
@@ -69,7 +69,7 @@ def analyse(ds, label_of, name, reid=None, thresholds=None, extra=None):
         for window in windows:
             rows = [t for t in ds.tracklets.values() if t["window"] == window]
             spans.append((min(t["start"] for t in rows), max(t["end"] for t in rows)))
-    workspace = json.loads((ROOT / "data" / "workspace.json").read_text(encoding="utf-8"))
+    workspace = json.loads(Path(workspace or ROOT / "data" / "workspace.json").read_text(encoding="utf-8"))
     cameras = [dict(c, info=probe_video(c["path"])) for c in workspace["cameras"]]
     config = load_config(overrides={"time_windows": [[a - 5.0, b + 5.0] for a, b in spans], "motion_gate": False,
                                             "reid": reid, "threshold_experiment": thresholds,
@@ -160,6 +160,8 @@ def main():
                         help="which labelled minutes to score: val while choosing, test once at the end "
                              "(train with --windows: development minutes the app was never tuned on)")
     parser.add_argument("--windows", default=None, help="only these labelled windows, comma-separated")
+    parser.add_argument("--workspace", default=None,
+                        help="the videos' workspace.json (default: the app's data/workspace.json)")
     parser.add_argument("--config", default=None,
                         help='experiment settings for --analyse, e.g. {"camera_geometry": "off"}')
     parser.add_argument("--thresholds", default=None,
@@ -172,7 +174,7 @@ def main():
         sys.exit(f"No finished {args.block} windows yet: label them in the app (Label people) first.")
     thresholds = json.loads(args.thresholds) if args.thresholds else None
     extra = json.loads(args.config) if args.config else None
-    run_dir = (analyse(ds, label_of, args.name, args.reid, thresholds, extra)
+    run_dir = (analyse(ds, label_of, args.name, args.reid, thresholds, extra, args.workspace)
                if args.analyse or not args.run else Path(args.run))
     result = score(ds, label_of, run_dir)
     result["run"] = Path(run_dir).name
