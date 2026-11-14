@@ -107,7 +107,9 @@ def resolve_reid_name(registry, name, domain):
     for candidate in preference:
         entry = get_model(registry, candidate, model_type="reid", domain=domain)
         if entry and refresh_status(entry) == "ready":
-            return candidate
+            members = [get_model(registry, m, model_type="reid", domain=domain) for m in entry.get("members", [])]
+            if all(m and refresh_status(m) == "ready" for m in members):  # an ensemble needs every member
+                return candidate
     return None
 
 
@@ -404,6 +406,16 @@ class Pipeline:
 
         def add(role, entry, shape, calls_per_second):
             if not entry or refresh_status(entry) != "ready":
+                return
+            if entry.get("backend") == "ensemble":
+                # Several networks used as one: place them by the heaviest member
+                # (all members then run on that device).
+                members = [get_model(registry, name, "reid", "person") for name in entry.get("members", [])]
+                files = [weights_path(m) for m in members if m]
+                files = [f for f in files if f is not None and f.exists()]
+                if files:
+                    roles[role] = {"path": max(files, key=lambda f: f.stat().st_size), "shape": shape,
+                                   "calls_per_second": calls_per_second * len(files)}
                 return
             if entry.get("backend", "onnx") not in ("onnx", "openvino_ir"):
                 return
