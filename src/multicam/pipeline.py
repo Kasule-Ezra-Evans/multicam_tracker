@@ -633,7 +633,7 @@ class Pipeline:
     def _apply_person_job(self, job):
         tracks = job["tracks"]
         embeddings = job.get("embeddings") or [None] * len(tracks)
-        dim = next((len(e) for e in embeddings if e is not None), 512)
+        dim = self._embedding_dim(embeddings)
         all_colors = job.get("colors") or []
         batch = [{"track_key": t["track_key"],
                   "embedding": e if e is not None else np.zeros(dim, np.float32),
@@ -698,6 +698,26 @@ class Pipeline:
             track["verify_fail"] = 0
         if track["verify_fail"] >= int(self.config.get("switch_confirmations", 2)):
             self._split_track(track, job["now"], distance)
+
+    def _embedding_dim(self, embeddings):
+        """Length of the Re-ID model's appearance vectors (256 for Intel 0277, 512 for OSNet).
+
+        Needed for the empty vector of a track without any usable picture. It
+        must come from the model in use, also when NO track in this batch has a
+        picture; a fixed 512 crashed the comparison with 256-long vectors.
+        """
+        for e in embeddings:
+            if e is not None:
+                self.embedding_dim = len(e)
+                return self.embedding_dim
+        if getattr(self, "embedding_dim", None):
+            return self.embedding_dim
+        for identity in self.person_gallery.identities.values():
+            matrix = identity.matrix()
+            if matrix is not None:
+                self.embedding_dim = int(matrix.shape[1])
+                return self.embedding_dim
+        return 512
 
     # ---------------- where and when (camera geometry, see geometry.py) ----------------
     def _load_geometry(self):

@@ -93,3 +93,16 @@ def test_track_without_pictures_can_only_be_a_possible_link():
     # 0.73 (appearance says nothing) - 0.25 (same spot) = 0.48: a link for review, never a confident one
     assert result[0]["global_id"] == 7 and result[0]["level"] == "possible"
     assert "no clear picture" in result[0]["reason"]
+
+
+def test_empty_vector_has_the_models_length():
+    """A batch where no track has a picture must not crash with a 256-long model (Intel 0277)."""
+    from types import SimpleNamespace
+    from multicam.pipeline import Pipeline
+    gallery = Gallery(0.30, 0.50, 0.05)
+    gallery.seed(np.ones(256, np.float32), now=0.0, global_id=1, camera_id="camA")
+    fake = SimpleNamespace(person_gallery=gallery)
+    assert Pipeline._embedding_dim(fake, [None, None]) == 256         # from the gallery
+    assert Pipeline._embedding_dim(fake, [None, np.zeros(256)]) == 256
+    tracks = [{"track_key": "camB:1", "embedding": np.zeros(256, np.float32), "quality_ok": False}]
+    assert gallery.match_tracks(tracks, "camB", now=1.0)[0]["level"] == "new"

@@ -186,8 +186,14 @@ def _caption(image, text, y, color=(255, 255, 255), scale=0.6, background=(0, 0,
 
 
 def export_person_clip(index, gid, out_path, fps=8, padding=2.0, width=1280, height=720,
-                       analysis_name="", progress=None, cancel=None):
+                       analysis_name="", progress=None, cancel=None, layout="sequence"):
     """Write one MP4 that follows a person across cameras, with boxes and captions.
+
+    layout "sequence" (default): always ONE camera, full screen. When several
+    cameras see the person at the same moment (overlapping views), that moment
+    is played once per camera, one after the other, captioned "same moment,
+    view 2 of 3". Longer, but every view is large and easy to follow.
+    layout "grid": overlapping cameras side by side (up to 4 small panes).
 
     Returns a dict with path, sha256, encoder, seconds of footage, frame count.
     """
@@ -213,7 +219,21 @@ def export_person_clip(index, gid, out_path, fps=8, padding=2.0, width=1280, hei
             scenes[-1]["parts"].append((start, end, camera))
         else:
             scenes.append({"start": start, "end": end, "parts": [(start, end, camera)]})
-    total_frames = sum(int((s["end"] - s["start"]) * fps) + 1 for s in scenes)
+    # One shot per camera per scene (sequence layout): the same moment again
+    # from the next camera, in the order the cameras first saw the person.
+    shots = []
+    for scene in scenes:
+        per_camera = {}
+        for start, end, camera in scene["parts"]:
+            a, b = per_camera.get(camera, (start, end))
+            per_camera[camera] = (min(a, start), max(b, end))
+        ordered = sorted(per_camera.items(), key=lambda kv: (kv[1][0], kv[0]))
+        for k, (camera, (start, end)) in enumerate(ordered, start=1):
+            shots.append({"camera": camera, "start": start, "end": end, "view": k, "views": len(ordered)})
+    if layout == "sequence":
+        total_frames = sum(int((s["end"] - s["start"]) * fps) + 1 for s in shots)
+    else:
+        total_frames = sum(int((s["end"] - s["start"]) * fps) + 1 for s in scenes)
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,7 +251,49 @@ def export_person_clip(index, gid, out_path, fps=8, padding=2.0, width=1280, hei
                         f"not part of the original footage", 300, scale=0.55, color=(180, 220, 255))
         for _ in range(int(fps * 2)):
             encoder.write(title)
-        for scene in scenes:
+
+        def draw_pane(camera, t, pane_w, pane_h):
+            """One camera's frame at time t, fitted to the pane, with the person's box and captions."""
+            meta = cameras.get(camera, {})
+            if camera not in readers:
+                readers[camera] = _CameraFrames(meta.get("path"), meta.get("fps"))
+            frame = readers[camera].at(t - float(meta.get("offset") or 0.0))
+            if frame is None:
+                return None
+            pane, scale, ox, oy = _fit(frame, pane_w, pane_h)
+            box = _box_at(times.get(camera, []), boxes.get(camera, []), t)
+            unsure = False
+            if box is not None:
+                i = min(bisect.bisect_left(times[camera], t), len(times[camera]) - 1)
+                unsure = keys_at[camera][i] in uncertain_keys
+                x1, y1, x2, y2 = [int(v * scale) for v in box]
+                color = (120, 190, 230) if unsure else (106, 154, 211)
+                cv2.rectangle(pane, (x1 + ox, y1 + oy), (x2 + ox, y2 + oy), color, 3)
+                cv2.putText(pane, f"#{gid}", (x1 + ox, max(18, y1 + oy - 6)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv2.LINE_AA)
+            _caption(pane, f"{meta.get('name', camera)}  {clock_text(meta, t, True)}", 24)
+            if unsure:
+                _caption(pane, "uncertain match - check", pane_h - 12, color=(120, 190, 230))
+            return pane
+
+        for shot in shots if layout == "sequence" else []:
+            t = shot["start"]
+            while t <= shot["end"]:
+                if cancel is not None and cancel.is_set():
+                    raise RuntimeError("Export cancelled")
+                canvas = draw_pane(shot["camera"], t, width, height)
+                if canvas is None:
+                    canvas = np.zeros((height, width, 3), np.uint8)
+                if shot["views"] > 1:
+                    _caption(canvas, f"same moment, view {shot['view']} of {shot['views']}", 52,
+                             color=(180, 220, 255), scale=0.55)
+                _caption(canvas, f"{label} #{gid}", height - 14, color=(106, 154, 211), scale=0.55)
+                encoder.write(canvas)
+                written += 1
+                if progress and written % 10 == 0:
+                    progress(min(0.99, written / max(1, total_frames)))
+                t += 1.0 / fps
+        for scene in scenes if layout != "sequence" else []:
             t = scene["start"]
             while t <= scene["end"]:
                 if cancel is not None and cancel.is_set():
@@ -243,26 +305,9 @@ def export_person_clip(index, gid, out_path, fps=8, padding=2.0, width=1280, hei
                 pane_w, pane_h = width // cols, height // rows_n if len(visible) > 2 else (
                     height if len(visible) == 1 else height // 2)
                 for slot, camera in enumerate(visible):
-                    meta = cameras.get(camera, {})
-                    if camera not in readers:
-                        readers[camera] = _CameraFrames(meta.get("path"), meta.get("fps"))
-                    frame = readers[camera].at(t - float(meta.get("offset") or 0.0))
-                    if frame is None:
+                    pane = draw_pane(camera, t, pane_w, pane_h)
+                    if pane is None:
                         continue
-                    pane, scale, ox, oy = _fit(frame, pane_w, pane_h)
-                    box = _box_at(times.get(camera, []), boxes.get(camera, []), t)
-                    unsure = False
-                    if box is not None:
-                        i = min(bisect.bisect_left(times[camera], t), len(times[camera]) - 1)
-                        unsure = keys_at[camera][i] in uncertain_keys
-                        x1, y1, x2, y2 = [int(v * scale) for v in box]
-                        color = (120, 190, 230) if unsure else (106, 154, 211)
-                        cv2.rectangle(pane, (x1 + ox, y1 + oy), (x2 + ox, y2 + oy), color, 3)
-                        cv2.putText(pane, f"#{gid}", (x1 + ox, max(18, y1 + oy - 6)),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv2.LINE_AA)
-                    _caption(pane, f"{meta.get('name', camera)}  {clock_text(meta, t, True)}", 24)
-                    if unsure:
-                        _caption(pane, "uncertain match - check", pane_h - 12, color=(120, 190, 230))
                     x = (slot % cols) * pane_w
                     y = (slot // cols) * pane_h if len(visible) > 2 else (
                         0 if len(visible) == 1 else (height - pane_h) // 2)
@@ -281,7 +326,9 @@ def export_person_clip(index, gid, out_path, fps=8, padding=2.0, width=1280, hei
     info = {"path": str(out_path), "file": out_path.name, "sha256": sha, "encoder": encoder.kind,
             "global_id": int(gid), "frames": written, "fps": fps,
             "footage_seconds": round(sum(s["end"] - s["start"] for s in scenes), 1),
-            "segments": len(case["segments"]), "created": time.strftime("%Y-%m-%d %H:%M:%S")}
+            "segments": len(case["segments"]), "layout": layout,
+            "footage_shown_seconds": round(sum(s["end"] - s["start"] for s in (shots if layout == "sequence" else scenes)), 1),
+            "created": time.strftime("%Y-%m-%d %H:%M:%S")}
     out_path.with_suffix(".json").write_text(json.dumps(info, indent=1), encoding="utf-8")
     if progress:
         progress(1.0)

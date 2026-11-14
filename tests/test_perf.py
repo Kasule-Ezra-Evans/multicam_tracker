@@ -178,6 +178,12 @@ def test_investigation_index_case_review_and_clip(tmp_path):
     clip = export_person_clip(index, person["global_id"], tmp_path / "clip.mp4", fps=4, padding=0.5,
                               width=320, height=180)
     assert clip["frames"] > 0 and (tmp_path / "clip.mp4").stat().st_size > 0 and len(clip["sha256"]) == 64
+    assert clip["layout"] == "sequence"  # default: one camera at a time, full screen
+    grid = export_person_clip(index, person["global_id"], tmp_path / "grid.mp4", fps=4, padding=0.5,
+                              width=320, height=180, layout="grid")
+    assert grid["frames"] > 0 and grid["layout"] == "grid"
+    # overlapping cameras are replayed one after the other, so the sequence is never shorter
+    assert clip["footage_shown_seconds"] >= grid["footage_shown_seconds"]
 
     assert clock_text({"offset": 0, "recording_start": "2026-11-10T09:00:00"}, 75) == "09:01:15"
     assert clock_text({"offset": 0}, 75).startswith("clip 1:15")
