@@ -72,8 +72,11 @@ def overlaps_someone(box, others, threshold):
 
 def plan_windows(args, duration):
     """[(window name, block, start second)] for the run."""
-    if args.starts:  # explicit training windows (e.g. the unlabelled gaps between labelled windows)
-        return [(f"auto{i + 1:02d}", "train", float(v)) for i, v in enumerate(args.starts.split(",")) if v.strip()]
+    if args.starts:  # explicit windows (e.g. the unlabelled gaps between labelled windows)
+        starts = [float(v) for v in args.starts.split(",") if v.strip()]
+        names = ([n.strip() for n in args.names.split(",")] if args.names
+                 else [f"auto{i + 1:02d}" for i in range(len(starts))])
+        return [(name, args.block, start) for name, start in zip(names, starts)]
     if args.windows:
         fractions = [float(f) for f in args.windows.split(",") if f.strip()]
         return [(f"w{i}", "train", max(0.0, min(duration - args.seconds, duration * f)))
@@ -158,7 +161,11 @@ def main():
     parser.add_argument("--windows", default=None,
                         help="old mode: window starts as fractions of the recording (all 'train')")
     parser.add_argument("--starts", default=None,
-                        help="explicit window starts in seconds, all in the training block (e.g. 90,270)")
+                        help="explicit window starts in seconds (e.g. 90,270), all in --block")
+    parser.add_argument("--names", default=None, help="names for the --starts windows (default auto01, auto02, ...)")
+    parser.add_argument("--block", default="train", choices=["train", "val", "test"], help="block of the --starts windows")
+    parser.add_argument("--append", action="store_true",
+                        help="add the windows to an existing dataset instead of starting a new one")
     parser.add_argument("--train", default="0,22", help="train block, minutes")
     parser.add_argument("--val", default="24,28", help="validation block, minutes")
     parser.add_argument("--test", default="30,35", help="test block, minutes")
@@ -180,17 +187,25 @@ def main():
                                "device": args.device, "rect_inference": True})
     duration = min(probe_video(c["path"])["duration_seconds"] for c in cameras)
     windows = plan_windows(args, duration)
-    plan = {"created": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": args.seconds, "fps": args.fps,
-            "detector": f"{args.detector}@{args.imgsz}",
-            "blocks": {"train": args.train, "val": args.val, "test": args.test},
-            "cameras": [c["name"] for c in cameras],
-            "windows": [{"window": w, "block": b, "start": s, "end": s + args.seconds, "done": False}
-                        for w, b, s in windows]}
+    new = [{"window": w, "block": b, "start": s, "end": s + args.seconds, "done": False} for w, b, s in windows]
+    if args.append and (out / "plan.json").exists():  # keep everything already cut and labelled
+        plan = json.loads((out / "plan.json").read_text(encoding="utf-8"))
+        have = {w["window"] for w in plan["windows"]}
+        keep = [i for i, w in enumerate(windows) if w[0] not in have]
+        windows, new = [windows[i] for i in keep], [new[i] for i in keep]
+        offset = len(plan["windows"])
+        plan["windows"] += new
+    else:
+        offset = 0
+        plan = {"created": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": args.seconds, "fps": args.fps,
+                "detector": f"{args.detector}@{args.imgsz}",
+                "blocks": {"train": args.train, "val": args.val, "test": args.test},
+                "cameras": [c["name"] for c in cameras], "windows": new}
+        with open(out / "tracklets.csv", "w", newline="", encoding="utf-8") as handle:
+            csv.writer(handle).writerow(["tracklet", "camera", "window", "block", "start", "end", "crops"])
+        with open(out / "crops.csv", "w", newline="", encoding="utf-8") as handle:
+            csv.writer(handle).writerow(["tracklet", "file", "time", "x1", "y1", "x2", "y2", "conf"])
     (out / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
-    with open(out / "tracklets.csv", "w", newline="", encoding="utf-8") as handle:
-        csv.writer(handle).writerow(["tracklet", "camera", "window", "block", "start", "end", "crops"])
-    with open(out / "crops.csv", "w", newline="", encoding="utf-8") as handle:
-        csv.writer(handle).writerow(["tracklet", "file", "time", "x1", "y1", "x2", "y2", "conf"])
     started = time.perf_counter()
 
     # Test windows first: they are also the answer key for scoring the app.
@@ -209,7 +224,7 @@ def main():
             csv.writer(handle).writerows(tracklet_rows)
         with open(out / "crops.csv", "a", newline="", encoding="utf-8") as handle:
             csv.writer(handle).writerows(crop_rows)
-        plan["windows"][index]["done"] = True
+        plan["windows"][offset + index]["done"] = True
         (out / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
     print(f"done -> {out}")
 

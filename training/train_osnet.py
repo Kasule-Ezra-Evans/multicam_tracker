@@ -107,6 +107,9 @@ def main():
                         help="1 = average each picture with its mirror image when scoring validation (slower)")
     parser.add_argument("--p", type=int, default=16, help="people per batch")
     parser.add_argument("--k", type=int, default=4, help="pictures per person per batch")
+    parser.add_argument("--distill", type=float, default=0.0,
+                        help="weight of the 'do not forget' loss: keep features close to the starting model's "
+                             "(cosine distance to a frozen copy); 0 = off")
     parser.add_argument("--margin", type=float, default=0.3, help="triplet margin")
     parser.add_argument("--label-smoothing", type=float, default=0.1)
     parser.add_argument("--erasing", type=float, default=0.5, help="random-erasing probability")
@@ -190,6 +193,12 @@ def main():
     torch.manual_seed(args.seed)
     model = build(args.arch, loss="triplet")  # training mode returns (person scores, features)
     load_weights(model, args.init)
+    teacher = None
+    if args.distill > 0:  # a frozen copy of the starting model, to measure forgetting against
+        import copy
+        teacher = copy.deepcopy(model).to(device).eval()
+        for parameter in teacher.parameters():
+            parameter.requires_grad = False
     model.classifier = torch.nn.Linear(model.classifier.in_features, len(people))
     model.to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay, amsgrad=True)
@@ -274,6 +283,10 @@ def main():
                 hardest_negative = (dist + same.float() * 4.0).min(dim=1).values    # closest picture of anyone else
                 triplet = F.relu(hardest_positive - hardest_negative + args.margin).mean()
                 loss = ce + triplet
+                if teacher is not None:
+                    with torch.no_grad():
+                        before = F.normalize(teacher(images).float(), dim=1)
+                    loss = loss + args.distill * (1.0 - (feats * before).sum(dim=1)).mean()
             optimizer.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.step(optimizer)
