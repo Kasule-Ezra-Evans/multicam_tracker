@@ -325,6 +325,39 @@ Engineering note: the ONNX export failed on Colab (`onnx` package not installed
 in the new Colab image); the scores were already saved. Both notebooks now
 install `onnx` first.
 
+### Measurement 12: joining split identities, and two models together (2026-11-14)
+
+**Joining identities after a run** (`consolidate.py`, on by default). Study on
+the development run: of 91 pairs of app identities that are one person, about
+27 look alike enough to join safely ("mean nearest" distance <= 0.45: 27 right,
+2 wrong; with the "two places at once" geometry rule); the other 64 look too
+different between camera angles (median 0.55). Replayed on the existing runs:
+
+| | Extra cameras joined (per person) | Purity | Cross-camera pairs P / R |
+|---|---|---|---|
+| Development: geometry → + joining | 0.552 → **0.585** | 0.978 → 0.977 | 0.862 / 0.367 → 0.864 / 0.375 |
+| Validation | 0.556 → 0.556 | 0.949 → 0.949 | unchanged |
+
+Small, safe gain. The limit follows the model's strict threshold by default.
+
+**Intel 0277 + our round-2 model, equal weights** (distance = 0.5 × each
+model's distance; concatenating the two unit vectors scaled by √0.5 gives
+exactly this). The weight was NOT chosen on validation: our model was picked
+on those validation people in round 2, so they flatter it (alone 0.962 there,
+0.840 on test); equal weights is the no-tuning choice. Test people, scored
+once:
+
+| Model (38 test people) | Rank-1 | mAP | d′ |
+|---|---|---|---|
+| Intel 0277 alone | 0.921 | 0.933 | 3.46 |
+| Our model alone (`osnet_ain_ours_r2`) | 0.868 | 0.840 | 3.23 |
+| **Both, equal weights** | **0.947** | **0.940** | **3.65** |
+
+The first result where our trained model improves the app's best model: the
+two make different mistakes. Not yet in the app (needs its own calibrated
+thresholds, and an app-level check on people it never trained on: our model
+trained on the development minutes auto01–07, so they cannot judge it).
+
 ### Measurement 11: where and when (camera geometry) — decided before the test (2026-11-14)
 
 **Method.** Homographies between all 21 camera pairs, learned from labelled
