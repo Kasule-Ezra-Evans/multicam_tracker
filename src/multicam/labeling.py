@@ -21,6 +21,14 @@ How labelling works (the human is the source of truth, the model only helps):
      - different blocks (e.g. train vs test): "same" is a LEAK; the person is
        dropped from the validation / test set so the test only contains
        people the model never trained on.
+   All answers together decide who is who by CORRELATION CLUSTERING: the
+   grouping of people that disagrees with the fewest answers ("same" = keep
+   together, "different" = keep apart). Answers that still disagree with it
+   (e.g. A=B, B=C but A≠C) are asked again first ("re-check"); a re-checked
+   answer counts five times. Pairs the grouping already settles (same group,
+   or groups an answer keeps apart) are not asked; neither are training /
+   training pairs the model rates very unlikely (distance >= 0.60: people
+   said "same" there 4 times in 657). Every leak check is still asked.
 4. EXPORT writes the standard Re-ID layout (Market-1501 style):
      train/                       all done train people
      val/query, val/gallery       validation people (choose epoch, thresholds)
@@ -35,6 +43,7 @@ embeddings_<model>.npz (cached appearance vectors).
 
 import csv
 import json
+import random
 import shutil
 import threading
 import time
@@ -572,6 +581,104 @@ class Dataset:
             record["reviewed"] = verdict
             self._save()
 
+    # ------------------------------------------------------------ one consistent answer key
+    RECHECK_WEIGHT = 5.0      # a re-checked answer counts this many times
+    SKIP_TRAIN_ABOVE = 0.60   # training/training pairs at least this far apart are not asked
+
+    def _answer_edges(self, people):
+        """Human answers between people: {(a, b): weight}, + for same, - for different."""
+        edges = {}
+        rechecked = self.labels.get("rechecked", {})
+        for key, verdict in self.labels["pairs"].items():
+            a, _, b = key.partition("|")
+            if a in people and b in people and a != b:
+                weight = self.RECHECK_WEIGHT if key in rechecked else 1.0
+                edges[(a, b)] = weight if verdict == "same" else -weight
+        for state in self.labels["windows"].values():  # inside a window: groups the labeller kept apart
+            for key in state.get("apart", []):
+                a, _, b = key.partition("|")
+                if a in people and b in people and a != b and (a, b) not in edges and (b, a) not in edges:
+                    edges[(a, b)] = -1.0
+        return edges
+
+    def _consistent(self):
+        """Correlation clustering of the people in done windows.
+
+        Returns (cluster id per person, disputed answers as sorted "a|b" keys,
+        answer edges). Each group of people joined by "same" answers is split
+        into the clusters that disagree with the smallest total answer weight
+        (local search, 20 seeded starts); disputed = answers still disagreeing,
+        not yet re-checked. Cached until an answer changes.
+        """
+        people = self._done_people()
+        edges = self._answer_edges(people)
+        signature = hash((frozenset(people), frozenset(edges.items())))
+        cached = getattr(self, "_consistent_cache", None)
+        if cached and cached[0] == signature:
+            return cached[1]
+        neighbours = defaultdict(dict)
+        for (a, b), w in edges.items():
+            neighbours[a][b] = neighbours[a].get(b, 0.0) + w
+            neighbours[b][a] = neighbours[a][b]
+        parent = {p: p for p in people}
+
+        def find(p):
+            while parent[p] != p:
+                parent[p] = parent[parent[p]]
+                p = parent[p]
+            return p
+
+        for (a, b), w in edges.items():
+            if w > 0:
+                parent[find(a)] = find(b)
+        components = defaultdict(list)
+        for p in sorted(people):
+            components[find(p)].append(p)
+        cluster, disputed = {}, []
+        rechecked = self.labels.get("rechecked", {})
+        for root, nodes in components.items():
+            inside = set(nodes)
+            links = [(a, b, w) for a in nodes for b, w in neighbours[a].items() if a < b and b in inside]
+            if all(w > 0 for _, _, w in links):
+                for p in nodes:
+                    cluster[p] = root
+                continue
+            rng = random.Random(len(nodes))
+            best = None
+            for trial in range(20):
+                label = {n: 0 for n in nodes} if trial == 0 else {n: rng.randrange(1 + len(nodes) // 3) for n in nodes}
+                for _ in range(100):
+                    moved = False
+                    order = list(nodes)
+                    rng.shuffle(order)
+                    for n in order:
+                        score = defaultdict(float)  # total answer weight from n to each cluster
+                        for m, w in neighbours[n].items():
+                            if m in inside and m != n:
+                                score[label[m]] += w
+                        here = score.get(label[n], 0.0)
+                        target, value = max(score.items(), key=lambda kv: kv[1], default=(None, 0.0))
+                        if value <= 0:
+                            target, value = max(label.values()) + 1, 0.0  # better on its own
+                        if target != label[n] and value > here + 1e-9:
+                            label[n] = target
+                            moved = True
+                    if not moved:
+                        break
+                cost = sum(abs(w) for a, b, w in links if (w > 0) != (label[a] == label[b]))
+                if best is None or cost < best[0] - 1e-9:
+                    best = (cost, dict(label))
+            label = best[1]
+            for p in nodes:
+                cluster[p] = f"{root}#{label[p]}"
+            for a, b, w in links:
+                key = "|".join(sorted((a, b)))
+                if (w > 0) != (label[a] == label[b]) and key not in rechecked:
+                    disputed.append(key)
+        result = (cluster, sorted(disputed), edges)
+        self._consistent_cache = (signature, result)
+        return result
+
     # ------------------------------------------------------------ lookalike check, one at a time
     def next_lookalike(self):
         data = self.lookalikes(limit=1)
@@ -606,7 +713,12 @@ class Dataset:
         return people
 
     def lookalikes(self, limit=30):
-        """Closest pairs of people from DIFFERENT windows that are not decided yet."""
+        """Questions still worth asking about people from DIFFERENT windows.
+
+        First the re-checks (answers that disagree with the consistent
+        grouping), then one question per pair of groups that no answer settles
+        yet: leak checks first, then the rest, closest first.
+        """
         with self.lock:
             people = self._done_people()
             names = [n for p in people.values() for n in p["tracklets"]]
@@ -619,34 +731,70 @@ class Dataset:
                     means[person] = m / max(float(np.linalg.norm(m)), 1e-12)
             keys = list(means)
             if len(keys) < 2:
-                return {"pairs": [], "decided": len(self.labels["pairs"])}
+                return {"pairs": [], "remaining": 0, "decided": len(self.labels["pairs"])}
+            index = {k: i for i, k in enumerate(keys)}
             matrix = np.stack([means[k] for k in keys])
             dist = 1.0 - matrix @ matrix.T
-            pairs = []
+            cluster, disputed, edges = self._consistent()
+            between = defaultdict(float)  # net answer weight between two groups
+            for (a, b), w in edges.items():
+                if cluster[a] != cluster[b]:
+                    between[frozenset((cluster[a], cluster[b]))] += w
+
+            def item(a, b, kind):
+                d = dist[index[a], index[b]] if a in index and b in index else float("nan")
+                return {"a": a, "b": b, "distance": round(float(d), 3), "kind": kind,
+                        "a_block": people[a]["block"], "b_block": people[b]["block"],
+                        "a_tracklets": [self._public(self.tracklets[n]) for n in people[a]["tracklets"][:4]],
+                        "b_tracklets": [self._public(self.tracklets[n]) for n in people[b]["tracklets"][:4]]}
+
+            rechecks = [item(*key.split("|"), "re-check") for key in disputed]
+            closest, skipped = {}, defaultdict(int)
             for i, a in enumerate(keys):
                 for j in range(i + 1, len(keys)):
                     b = keys[j]
-                    if people[a]["window"] == people[b]["window"] or dist[i, j] >= self.possible:
+                    d = float(dist[i, j])
+                    if people[a]["window"] == people[b]["window"] or d >= self.possible:
                         continue
-                    key = "|".join(sorted((a, b)))
-                    if key in self.labels["pairs"]:
+                    if "|".join(sorted((a, b))) in self.labels["pairs"]:
                         continue
-                    pairs.append({"a": a, "b": b, "distance": round(float(dist[i, j]), 3),
-                                  "kind": "same block" if people[a]["block"] == people[b]["block"] else "leak check",
-                                  "a_block": people[a]["block"], "b_block": people[b]["block"],
-                                  "a_tracklets": [self._public(self.tracklets[n]) for n in people[a]["tracklets"][:4]],
-                                  "b_tracklets": [self._public(self.tracklets[n]) for n in people[b]["tracklets"][:4]]})
-            pairs.sort(key=lambda p: p["distance"])
-            return {"pairs": pairs[:limit], "remaining": len(pairs), "decided": len(self.labels["pairs"])}
+                    ca, cb = cluster[a], cluster[b]
+                    if ca == cb:
+                        skipped["already the same person"] += 1
+                        continue
+                    if between.get(frozenset((ca, cb)), 0.0) < 0:
+                        skipped["already kept apart"] += 1
+                        continue
+                    if people[a]["block"] == people[b]["block"] == "train" and d >= self.SKIP_TRAIN_ABOVE:
+                        skipped["training pair, very unlikely"] += 1
+                        continue
+                    group = frozenset((ca, cb))
+                    if group in closest and closest[group][0] <= d:
+                        skipped["same two groups, asked once"] += 1
+                        continue
+                    if group in closest:
+                        skipped["same two groups, asked once"] += 1
+                    closest[group] = (d, a, b)
+            pairs = [item(a, b, "same block" if people[a]["block"] == people[b]["block"] else "leak check")
+                     for _, a, b in closest.values()]
+            pairs.sort(key=lambda p: (p["kind"] != "leak check", p["distance"]))
+            pairs = rechecks + pairs
+            return {"pairs": pairs[:limit], "remaining": len(pairs), "decided": len(self.labels["pairs"]),
+                    "rechecks": len(rechecks), "skipped": dict(skipped)}
 
     def decide_pair(self, a, b, verdict):
         if verdict not in ("same", "different", "clear"):
             raise ValueError("verdict must be same, different or clear")
         with self.lock:
             key = "|".join(sorted((a, b)))
+            rechecked = self.labels.setdefault("rechecked", {})
             if verdict == "clear":
                 self.labels["pairs"].pop(key, None)
+                rechecked.pop(key, None)
             else:
+                cached = getattr(self, "_consistent_cache", None)
+                if key in self.labels["pairs"] or (cached and key in cached[1][1]):
+                    rechecked[key] = verdict  # a second answer to the same question: it now counts more
                 self.labels["pairs"][key] = verdict
             self._save()
 
@@ -657,39 +805,20 @@ class Dataset:
         Returns (identity -> {block, tracklets}, dropped people with reasons).
         """
         people = self._done_people()
-        parent = {p: p for p in people}
-
-        def find(p):
-            while parent[p] != p:
-                parent[p] = parent[parent[p]]
-                p = parent[p]
-            return p
-
-        leaks = []
-        for key, verdict in self.labels["pairs"].items():
-            a, b = key.split("|")
-            if verdict != "same" or a not in people or b not in people:
-                continue
-            if people[a]["block"] == people[b]["block"]:
-                parent[find(a)] = find(b)
-            else:
-                leaks.append((a, b))
+        cluster, _, _ = self._consistent()  # one person per cluster of the consistent grouping
+        members = defaultdict(list)
+        for person in sorted(people):
+            members[cluster[person]].append(person)
         rank = {"train": 0, "val": 1, "test": 2}
-        dropped = {}
-        for a, b in leaks:  # keep the person in the earlier split, drop them from the later one
-            later = a if rank.get(people[a]["block"], 3) > rank.get(people[b]["block"], 3) else b
-            dropped[later] = f"also appears in {people[b if later == a else a]['block']}"
-        identities = {}
-        for person, entry in people.items():
-            if person in dropped:
-                continue
-            root = find(person)
-            ident = identities.setdefault(root, {"block": entry["block"], "tracklets": []})
-            ident["tracklets"] += entry["tracklets"]
-        dropped_roots = {find(p) for p in dropped}
-        for root in dropped_roots:  # a merged identity that leaked anywhere leaves val/test entirely
-            if root in identities and identities[root]["block"] != "train":
-                identities.pop(root)
+        identities, dropped = {}, {}
+        for persons in members.values():
+            # a person found in two splits stays only in the earliest one (train before val before test)
+            first = min({people[p]["block"] for p in persons}, key=lambda b: rank.get(b, 3))
+            keep = [p for p in persons if people[p]["block"] == first]
+            for p in persons:
+                if people[p]["block"] != first:
+                    dropped[p] = f"also appears in {first}"
+            identities[keep[0]] = {"block": first, "tracklets": [n for p in keep for n in people[p]["tracklets"]]}
         return identities, dropped
 
     def stats(self):

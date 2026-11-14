@@ -164,3 +164,33 @@ def test_second_look_can_undo_a_wrong_join(toy):
         toy.review_join(review["window"], review["index"], "different")
         review = toy.next_join_review()
     assert person_of(toy, "b1") != person_of(toy, "b2")      # the second look separated them again
+
+
+def test_consistent_grouping_rechecks_the_odd_answer(toy):
+    # A, B, D are one person; C was joined to B by mistake (A and D were both said to differ from C)
+    people = {p: {"block": "train", "window": f"w{i}", "tracklets": []} for i, p in enumerate("ABCD")}
+    toy._done_people = lambda: people
+    toy.labels["windows"] = {}
+    toy.labels["pairs"] = {"A|B": "same", "A|D": "same", "B|D": "same", "B|C": "same",
+                           "A|C": "different", "C|D": "different"}
+    cluster, disputed, _ = toy._consistent()
+    assert cluster["A"] == cluster["B"] == cluster["D"] != cluster["C"]
+    assert disputed == ["B|C"]  # the one answer that disagrees with the rest is asked again
+    toy.decide_pair("B", "C", "different")
+    assert toy.labels["rechecked"] == {"B|C": "different"}
+    cluster, disputed, _ = toy._consistent()
+    assert disputed == [] and cluster["C"] != cluster["B"]
+    identities, dropped = toy.identities()
+    assert len(identities) == 2 and not dropped
+
+
+def test_implied_pairs_are_not_asked(toy):
+    for w in toy.windows():
+        toy.window_view(w["window"])
+        toy.set_status(w["window"], "done")
+    first = toy.lookalikes()["pairs"]
+    assert first, "the toy data has lookalikes"
+    a, b = first[0]["a"], first[0]["b"]
+    toy.decide_pair(a, b, "same")
+    for p in toy.lookalikes()["pairs"]:  # nothing already settled by that answer comes back
+        assert {p["a"], p["b"]} != {a, b}

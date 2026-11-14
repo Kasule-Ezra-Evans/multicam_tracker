@@ -179,7 +179,9 @@ const Labeling = (() => {
     const done = data.answered, left = data.remaining;
     const pct = Math.round(100 * done / Math.max(1, done + left));
     const from = kind === "joins" ? `${BLOCK[data.block] || ""} window ${esc(data.window)}`
-      : `${BLOCK[data.a_block]} vs ${BLOCK[data.b_block]}`;
+      : data.kind === "re-check"
+        ? `<b>Re-check:</b> your earlier answers about these two disagree with your other answers (e.g. A = B, B = C but A ≠ C) · ${BLOCK[data.a_block]} vs ${BLOCK[data.b_block]}`
+        : `${BLOCK[data.a_block]} vs ${BLOCK[data.b_block]}`;
     $("lab-body").innerHTML = `<div class="card"><p class="eyebrow">Your task now · task ${task.number} of 3</p>
       <h3 class="mt-1 font-display text-xl">${task.title}</h3>
       <p class="mt-1 text-sm text-taupe">${task.why}</p>
