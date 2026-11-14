@@ -839,17 +839,31 @@ class Dataset:
             out["lookalike_pairs_decided"] = len(self.labels["pairs"])
             return out
 
-    def export(self, name=None):
-        """Write the Market-1501-style dataset; returns a summary."""
+    def export(self, name=None, train_windows=None):
+        """Write the Market-1501-style dataset; returns a summary.
+
+        ``train_windows``: keep only training pictures from these windows
+        (validation and test unchanged), e.g. to compare training on fewer
+        labelled minutes against the same test people.
+        """
         with self.lock:
             identities, dropped = self.identities()
+            if train_windows is not None:
+                keep = set(train_windows)
+                for key in list(identities):
+                    if identities[key]["block"] == "train":
+                        identities[key]["tracklets"] = [n for n in identities[key]["tracklets"]
+                                                        if self.tracklets[n]["window"] in keep]
+                        if not identities[key]["tracklets"]:
+                            identities.pop(key)
             name = name or self.folder.name
             out = EXPORTS / name
             if out.exists():
                 shutil.rmtree(out)
             cam_index = {c: i + 1 for i, c in enumerate(self.cameras)}
             summary = {"dataset": self.folder.name, "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-                       "cameras": cam_index, "dropped_as_leaks": dropped, "splits": {}}
+                       "cameras": cam_index, "dropped_as_leaks": dropped, "splits": {},
+                       "train_windows": sorted(train_windows) if train_windows is not None else "all done"}
             for block in ("train", "val", "test"):
                 ids = sorted((k for k, v in identities.items() if v["block"] == block))
                 numbers = {k: i + 1 for i, k in enumerate(ids)}

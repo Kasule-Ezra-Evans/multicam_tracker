@@ -236,6 +236,44 @@ Engineering note: the final-test step first crashed in the resume code (the save
 random-number state was mapped to the GPU; `torch.set_rng_state` needs a CPU
 tensor). Fixed with `.cpu()`; training itself was unaffected.
 
+### Measurement 9: how consistent are the human answers? (lookalike check, 2026-11-14)
+
+After labelling 7 more training minutes (auto01–07) and one more validation
+minute (val03), the lookalike check between windows had 2,006 questions left,
+on top of 2,257 already answered (902 "same", 1,355 "different").
+
+**Contradictions.** The export joined people by *chaining* "same" answers
+(A = B and B = C ⇒ one person). That ignores "different" answers: 142 of them
+sat inside a chain, and one chain joined 34 groups into a single "person".
+A wrong "same" click spreads along the chain.
+
+**Fix: correlation clustering.** Treat every answer as a vote (+1 same, −1
+different) and choose the grouping of people that disagrees with the fewest
+votes (local search from 20 seeded starts per chain). Only **67 of 2,257
+answers (3%)** disagree with the best grouping, so the answers are 97%
+self-consistent and the disagreeing ones are the likely mistakes. Those are
+asked again first ("re-check", counted 5× once answered); the export uses the
+grouping, so the largest person now spans 11 windows instead of 34 groups.
+
+**Fewer questions, same accuracy.** A pair is not asked when the grouping
+already settles it (same group: 116; groups an answer keeps apart: 928), and
+two groups are asked about once, not once per piece (101). Training/training
+pairs at distance ≥ 0.60 are skipped (447): there, people said "same" 4 times
+in 657 (0.6%), and a missed join in training costs little. **Every leak check
+is still asked**, because a leak makes the test dishonest.
+
+| | Questions left |
+|---|---|
+| Before | 2,006 |
+| After (73 re-checks + 233 leak checks + 181 others) | **487** |
+
+**Dry run of round 2's datasets on the answers so far** (`tools/prepare_round2.py --force`):
+15 human minutes 268 training people (22,604 pictures); first 8 minutes 178
+(11,503); 8 human + 7 automatic minutes 233 (12,580; the automatic step kept 55
+of 204 automatic people, dropping 26 as possible test/validation people and 82
+as duplicates). Validation 54 people, test 39 people (40 query pictures),
+identical in all three.
+
 
 ## 2026-11-12 · Step 1: reliable tracking with the models we have
 
