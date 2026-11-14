@@ -529,3 +529,22 @@ models:
       margin: 0.092
       source: tools/reid_benchmark.py on first_try
       dprime: 10.371
+  osnet_ain_ours_r2:
+    name: osnet_ain_ours_r2
+    type: reid
+    architecture: osnet_ain_x1_0
+    backend: onnx
+    weights: models/reid/osnet_ain_ours_r2.onnx
+    input_format: imagenet_rgb
+    trained_on: ug_plaza_v2 (263 people, 15 labelled minutes; conv4+conv5 fine-tuned,
+      distillation 1.0; Colab run r2_h15_distill)
+    licence: MIT (OSNet / torchreid); fine-tuned on our own footage (ug_plaza, public dataset)
+    status: ready
+    params: null
+    notes: 'Experiment, not the app''s default: our best trained model (training round
+      2). Test people (38): Rank-1 0.868, mAP 0.839, d'' 3.21 vs Intel 0277 0.921 / 0.933 /
+      3.46. See docs/ACCURACY_LOG.md, Measurement 10.'
+    domain: person
+    category: export_elsewhere
+    sha256: 65fc0f99d378ec350def008832c30288d483b106d0c2d9aa3f69b26673dff22a
+    size_mb: 8.74
