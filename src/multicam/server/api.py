@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ..config import PROJECT_ROOT
+from ..config import PROJECT_ROOT, WORK_ROOT
 from ..registry import load_registry, models_of_type, refresh_status, get_model
 from ..video import frame_at
 from .. import model_manager
@@ -415,7 +415,7 @@ def create_app(workspace=None):
     # ---------------- compare & evaluate ----------------
     @app.get("/api/experiments")
     def list_experiments():
-        folder = PROJECT_ROOT / "config" / "experiments"
+        folder = WORK_ROOT / "config" / "experiments"
         return sorted(p.stem for p in folder.glob("*.yaml")) if folder.exists() else []
 
     @app.post("/api/compare")

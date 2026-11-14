@@ -13,10 +13,10 @@ import time
 import traceback
 from pathlib import Path
 
-from ..config import PROJECT_ROOT
+from ..config import PROJECT_ROOT, WORK_ROOT
 from ..pipeline import Pipeline
 
-RUNS_DIR = PROJECT_ROOT / "runs"
+RUNS_DIR = WORK_ROOT / "runs"
 
 
 class JobManager:
@@ -241,7 +241,7 @@ class JobManager:
         sys.path.insert(0, str(PROJECT_ROOT))
         import compare as compare_module
         from ..config import load_yaml
-        path = PROJECT_ROOT / "config" / "experiments" / f"{experiment_name}.yaml"
+        path = WORK_ROOT / "config" / "experiments" / f"{experiment_name}.yaml"
         if not path.exists():
             raise ValueError(f"Unknown experiment: {experiment_name}")
         experiment = load_yaml(path)

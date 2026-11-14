@@ -17,10 +17,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .config import PROJECT_ROOT
+from .config import PROJECT_ROOT, WORK_ROOT
 from .video import open_capture
 
-HASH_CACHE = PROJECT_ROOT / "data" / "hash_cache.json"
+HASH_CACHE = WORK_ROOT / "data" / "hash_cache.json"
 _HASH_LOCK = threading.Lock()
 
 

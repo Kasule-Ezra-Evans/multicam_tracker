@@ -44,7 +44,7 @@ import numpy as np
 
 from .accel import (cpu_topology, compute_core_budget, configure_opencv_threads,
                     hardware_summary, normalize_device, resolve_device)
-from .config import load_yaml, PROJECT_ROOT
+from .config import load_yaml, PROJECT_ROOT, WORK_ROOT
 from .detectors import build_detector, StubDetector, YoloOnnxDetector, COCO_CLASSES
 from .trackers import build_tracker, iou_matrix
 from .reid import build_reid, embed_tracks
@@ -242,7 +242,7 @@ class Pipeline:
         self.config["device"] = normalize_device(self.config.get("device", "auto"))
         self.cameras = cameras
         self.targets = targets or []
-        self.run_dir = Path(run_dir) if run_dir else PROJECT_ROOT / "runs" / time.strftime("%Y%m%d_%H%M%S")
+        self.run_dir = Path(run_dir) if run_dir else WORK_ROOT / "runs" / time.strftime("%Y%m%d_%H%M%S")
         self.registry = registry or load_registry()
         self.components = components or {}  # stub overrides for the self-test
         self.progress = progress

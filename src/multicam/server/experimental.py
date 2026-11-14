@@ -20,10 +20,10 @@ import numpy as np
 from fastapi import Body, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from ..config import PROJECT_ROOT
+from ..config import PROJECT_ROOT, WORK_ROOT
 from ..runindex import get_index
 
-PLAN_DIR = PROJECT_ROOT / "data" / "floorplan"
+PLAN_DIR = WORK_ROOT / "data" / "floorplan"
 
 
 def _points_inside(points, polygon):

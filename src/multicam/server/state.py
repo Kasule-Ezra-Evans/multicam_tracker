@@ -16,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from ..config import PROJECT_ROOT, load_config, save_yaml, load_yaml
+from ..config import PROJECT_ROOT, WORK_ROOT, load_config, save_yaml, load_yaml
 from ..registry import (load_registry, get_model, models_of_type, refresh_status,
                         weights_path)
 from ..video import probe_video, frame_at, recording_start
@@ -26,11 +26,11 @@ from ..reid import build_reid
 from ..appearance import clothing_colors
 from ..pipeline import resolve_reid_name, resolve_model_name, PERSON_ID_START
 
-DATA_DIR = PROJECT_ROOT / "data"
+DATA_DIR = WORK_ROOT / "data"
 WORKSPACE_PATH = DATA_DIR / "workspace.json"
 VIDEO_DIR = DATA_DIR / "videos"
 THUMB_DIR = DATA_DIR / "thumbs"
-LAST_SELECTION = PROJECT_ROOT / "config" / "last_selection.yaml"
+LAST_SELECTION = WORK_ROOT / "config" / "last_selection.yaml"
 
 
 class Workspace:

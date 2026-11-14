@@ -8,11 +8,18 @@ Settings come from three places, later ones winning:
 
 from pathlib import Path
 import copy
+import os
 
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "default.yaml"
+# Where the app keeps its own files (workspace and uploaded videos in data/,
+# analyses in runs/, the last settings in config/). MULTICAM_WORKDIR gives a
+# second app instance a separate place, so it never touches the main one's
+# videos, analyses or settings. Models, datasets and default.yaml stay shared
+# (read only during an analysis).
+WORK_ROOT = Path(os.environ.get("MULTICAM_WORKDIR") or PROJECT_ROOT).resolve()
 
 
 def load_yaml(path):

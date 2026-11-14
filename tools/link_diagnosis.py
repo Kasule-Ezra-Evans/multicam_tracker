@@ -46,13 +46,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--run", required=True)
-    parser.add_argument("--block", choices=["val", "test"], default="val")
+    parser.add_argument("--block", choices=["train", "val", "test"], default="val")
+    parser.add_argument("--windows", default=None, help="only these labelled windows (e.g. development minutes)")
     parser.add_argument("--min-clean-crops", type=int, default=2)
     args = parser.parse_args()
 
     ds = get_dataset(args.dataset)
     run = Path(args.run)
-    label_of = labelled_test(ds, args.block)
+    label_of = labelled_test(ds, args.block, args.windows.split(",") if args.windows else None)
     keys, identities = match_tracklets(ds, label_of, run)
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     th = summary.get("match_thresholds") or {}
@@ -121,7 +122,7 @@ def main():
         print(f"                                  {t:.3f}  {p:8.3f}  {r:6.3f}")
     out = {"block": args.block, "run": run.name, "strict": strict, "possible": possible, "true_links": true_links,
            "found": found, "missed": {f"{c} / {w}": n for (c, w), n in causes.items()}, "threshold_table": table}
-    target = ds.folder / f"link_diagnosis_{args.block}.json"
+    target = ds.folder / f"link_diagnosis_{args.block}{'_dev' if args.windows else ''}.json"
     target.write_text(json.dumps(out, indent=1), encoding="utf-8")
     print(f"saved {target}")
 
