@@ -129,3 +129,11 @@ def test_ensemble_distance_is_the_weighted_average():
     assert abs((1 - v[0] @ v[1]) - expected) < 1e-5
     track = ensemble.average(v)                  # each model's part averaged and normalised on its own
     assert abs(np.linalg.norm(track) - 1.0) < 1e-5
+
+
+def test_ensemble_registry_entry_has_no_weight_file():
+    """'member_weights' are mixing weights; 'weights' would be read as a file path (that crashed a run)."""
+    from multicam.registry import load_registry, weights_path, refresh_status
+    entry = load_registry()["models"]["person_reid_ensemble_r2"]
+    assert "weights" not in entry and entry["member_weights"] == [0.5, 0.5]
+    assert weights_path(entry) is None and refresh_status(entry) == "ready"

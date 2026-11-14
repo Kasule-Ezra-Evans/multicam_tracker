@@ -555,7 +555,7 @@ models:
     architecture: ensemble
     backend: ensemble
     members: [person_reid_retail_0277, osnet_ain_ours_r2]
-    weights: [0.5, 0.5]
+    member_weights: [0.5, 0.5]   # how much each member counts (not a file)
     trained_on: Intel 0277 (as is) + our round-2 OSNet-AIN (ug_plaza_v2, distillation)
     licence: Apache-2.0 (Intel 0277) + MIT (OSNet); our fine-tuning on the public ug_plaza footage
     status: ready

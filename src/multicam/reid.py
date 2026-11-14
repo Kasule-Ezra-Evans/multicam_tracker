@@ -249,7 +249,7 @@ def build_reid(entry, config, domain="person"):
         registry = load_registry()
         members = [build_reid(get_model(registry, name, "reid", domain), config, domain)
                    for name in entry["members"]]
-        return EnsembleReID(members, entry.get("weights") or [1.0] * len(members))
+        return EnsembleReID(members, entry.get("member_weights") or [1.0] * len(members))
     if backend == "histogram":
         return HistogramReID()
     if backend == "stub":
