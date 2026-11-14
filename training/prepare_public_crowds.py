@@ -73,15 +73,27 @@ def crop(image, box, min_height):
     return image[y1:y2, x1:x2]
 
 
+def real_files(names):
+    """Zip entries that are real files: no folders, no macOS extras ("._name", __MACOSX, .DS_Store)."""
+    out = []
+    for n in names:
+        base = n.rsplit("/", 1)[-1]
+        if not base or base.startswith(".") or "__MACOSX" in n:
+            continue
+        out.append(n)
+    return out
+
+
 def wildtrack(zip_path, train_dir, exam_dir, per_view, min_height, dry_run):
     import cv2
     z = zipfile.ZipFile(zip_path)
-    names = z.namelist()
+    names = real_files(z.namelist())
     annotations = sorted(n for n in names if "annotations_positions/" in n and n.endswith(".json"))
     images = {}
     for n in names:
         parts = n.split("/")
-        if len(parts) >= 3 and parts[-2].startswith("C") and parts[-2][1:].isdigit() and "." in parts[-1]:
+        if (len(parts) >= 3 and parts[-2].startswith("C") and parts[-2][1:].isdigit()
+                and Path(parts[-1]).stem.isdigit()):
             images[(int(parts[-2][1:]) - 1, int(Path(parts[-1]).stem))] = n   # (view 0-6, frame) -> file
     seen = defaultdict(list)          # (person, view) -> [(frame, box)]
     for i, n in enumerate(annotations):
@@ -136,8 +148,8 @@ def mot20(zip_path, train_dir, per_person, min_height, min_visibility, dry_run, 
     import cv2
     z = zipfile.ZipFile(zip_path) if zip_path else None
     labels = zipfile.ZipFile(labels_zip) if labels_zip else z
-    names = labels.namelist()
-    image_names = set(z.namelist()) if z is not None else set()
+    names = real_files(labels.namelist())
+    image_names = set(real_files(z.namelist())) if z is not None else set()
     counts = defaultdict(int)
     for s, seq in enumerate(MOT20_SEQUENCES):
         gt_name = next(n for n in names if n.endswith(f"{seq}/gt/gt.txt"))
@@ -227,6 +239,13 @@ def main():
         (exam / "dataset.json").write_text(json.dumps({"dataset": exam.name, "source": "WILDTRACK held-out people",
                                                        "licence": summary["licences"]["WILDTRACK"]}, indent=1),
                                            encoding="utf-8")
+        exam_pictures = len(list((exam / "test" / "query").glob("*.jpg")))
+        wildtrack_train = summary["sources"].get("WILDTRACK", {}).get("train", 0)
+        mot20_train = summary["sources"].get("MOT20", {}).get("train", 0)
+        if not exam_pictures or not wildtrack_train or not mot20_train:
+            raise SystemExit(f"preparation incomplete (exam {exam_pictures}, WILDTRACK {wildtrack_train}, "
+                             f"MOT20 {mot20_train} pictures): not saving anything")
+        (out / "READY").write_text("ok", encoding="utf-8")
         total = len(list(train_dir.glob("*.jpg")))
         people = len({p.name.split("_")[0] for p in train_dir.glob("*.jpg")})
         print(f"\nround 3 training set: {people} people, {total} pictures -> {out}")

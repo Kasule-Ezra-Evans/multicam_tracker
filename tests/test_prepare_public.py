@@ -29,6 +29,10 @@ def test_wildtrack_people_split_by_identity(tmp_path):
             z.writestr(f"Wildtrack_dataset/annotations_positions/{frame:08d}.json", json.dumps(people))
             for view in range(7):
                 z.writestr(f"Wildtrack_dataset/Image_subsets/C{view + 1}/{frame:08d}.png", png(40 * view))
+                # macOS extras inside the real WILDTRACK zip (crashed the first Colab run)
+                z.writestr(f"Wildtrack_dataset/Image_subsets/C{view + 1}/._{frame:08d}.png", b"MAC-EXTRA")
+            z.writestr(f"Wildtrack_dataset/annotations_positions/._{frame:08d}.json", b"MAC-EXTRA")
+            z.writestr(f"__MACOSX/Wildtrack_dataset/._{frame:08d}.json", b"MAC-EXTRA")
     train, exam = tmp_path / "train", tmp_path / "exam"
     counts = prep.wildtrack(path, train, exam, per_view=8, min_height=64, dry_run=False)
     train_people = {int(p.name.split("_")[0]) for p in train.glob("*.jpg")}
