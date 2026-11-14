@@ -1,6 +1,6 @@
 {
  "site": "ug_plaza_v1",
- "created": "2026-11-14 17:15:05",
+ "created": "2026-11-14 19:38:09",
  "source": "human labels of datasets/tracklets/ug_plaza_v1, TRAINING minutes only",
  "fit_windows": [
   "train01",
@@ -600,6 +600,18 @@
     3332.0,
     5078.0
    ]
+  },
+  "appearance": {
+   "person_reid_retail_0277": {
+    "k": 23.085882360292025,
+    "a": 13.754803595990536,
+    "prior_same": 0.04268
+   },
+   "person_reid_ensemble_r2": {
+    "k": 35.90640253214745,
+    "a": 16.97386138036559,
+    "prior_same": 0.04268
+   }
   }
  },
  "validation": {

@@ -118,8 +118,8 @@ def refresh_status(entry):
     backend = entry.get("backend")
     if entry.get("status") == "not_installed" and backend != "openvino_ir":
         return entry["status"]
-    if backend in ("builtin", "histogram", "rapidocr_onnx"):
-        return entry["status"]  # no weight file required
+    if backend in ("builtin", "histogram", "rapidocr_onnx", "ensemble"):
+        return entry["status"]  # no weight file of its own (an ensemble's members have theirs)
     path = weights_path(entry)
     if entry.get("backend") == "openvino_ir":
         try:

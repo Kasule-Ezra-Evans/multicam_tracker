@@ -548,3 +548,27 @@ models:
     category: export_elsewhere
     sha256: 65fc0f99d378ec350def008832c30288d483b106d0c2d9aa3f69b26673dff22a
     size_mb: 8.74
+  person_reid_ensemble_r2:
+    name: person_reid_ensemble_r2
+    type: reid
+    domain: person
+    architecture: ensemble
+    backend: ensemble
+    members: [person_reid_retail_0277, osnet_ain_ours_r2]
+    weights: [0.5, 0.5]
+    trained_on: Intel 0277 (as is) + our round-2 OSNet-AIN (ug_plaza_v2, distillation)
+    licence: Apache-2.0 (Intel 0277) + MIT (OSNet); our fine-tuning on the public ug_plaza footage
+    status: ready
+    params: null
+    notes: 'Experiment, not the app''s default yet: equal-weight ensemble. Test people (38):
+      Rank-1 0.947, mAP 0.940, d'' 3.65 vs Intel 0277 alone 0.921 / 0.933 / 3.46
+      (docs/ACCURACY_LOG.md, Measurement 12). Needs its own thresholds and an app-level
+      check on people the round-2 model never saw.'
+    category: export_elsewhere
+    thresholds:
+      strict: 0.35
+      possible: 0.52
+      switch: 0.28
+      margin: 0.072
+      source: tools/reid_benchmark.py on first_try
+      dprime: 11.614

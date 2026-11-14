@@ -741,7 +741,7 @@ class Pipeline:
         if setting in (None, False) or str(setting).strip().lower() in ("off", "false", "no", "0", ""):
             return
         videos = [dict(c.get("info") or {}, name=c.get("name", c["id"]), camera_id=c["id"]) for c in self.cameras]
-        geometry, names = CameraGeometry.for_videos(videos)
+        geometry, names = CameraGeometry.for_videos(videos, model=self.person_reid_name)
         if geometry is None:
             return
         self.geometry = geometry

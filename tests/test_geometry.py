@@ -106,3 +106,26 @@ def test_empty_vector_has_the_models_length():
     assert Pipeline._embedding_dim(fake, [None, np.zeros(256)]) == 256
     tracks = [{"track_key": "camB:1", "embedding": np.zeros(256, np.float32), "quality_ok": False}]
     assert gallery.match_tracks(tracks, "camB", now=1.0)[0]["level"] == "new"
+
+
+def test_ensemble_distance_is_the_weighted_average():
+    """Joined vectors: cosine distance = weighted average of the members' distances."""
+    from multicam.reid import EnsembleReID
+
+    class Fixed:
+        def __init__(self, vectors):
+            self.vectors = vectors
+            self.device = "cpu"
+
+        def embed(self, crops):
+            return self.vectors[:len(crops)]
+
+    a = np.stack([unit(1), unit(2)])
+    b = np.stack([unit(3)[:8] / np.linalg.norm(unit(3)[:8]), unit(4)[:8] / np.linalg.norm(unit(4)[:8])])
+    ensemble = EnsembleReID([Fixed(a), Fixed(b)], [0.7, 0.3])
+    crops = [np.zeros((4, 4, 3), np.uint8)] * 2
+    v = ensemble.embed(crops)
+    expected = 0.7 * (1 - a[0] @ a[1]) + 0.3 * (1 - b[0] @ b[1])
+    assert abs((1 - v[0] @ v[1]) - expected) < 1e-5
+    track = ensemble.average(v)                  # each model's part averaged and normalised on its own
+    assert abs(np.linalg.norm(track) - 1.0) < 1e-5

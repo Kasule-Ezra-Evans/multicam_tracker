@@ -186,13 +186,13 @@ def apply_merges(run_dir, mapping, merges):
         writer.writerows(merges)
 
 
-def consolidate(run_dir, threshold=0.45, use_geometry=True):
+def consolidate(run_dir, threshold=0.45, use_geometry=True, model=None):
     """Plan and apply the joins for a finished run; returns a small summary."""
     run_dir = Path(run_dir)
     geometry = None
     if use_geometry:
         manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
-        geo, names = CameraGeometry.for_videos(manifest.get("videos", []))
+        geo, names = CameraGeometry.for_videos(manifest.get("videos", []), model=model)
         if geo is not None:
             geometry = ({camera_id: name for name, camera_id in names.items()}, None, geo)
     mapping, merges = plan_merges(run_dir, threshold=threshold, geometry=geometry)

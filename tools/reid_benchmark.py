@@ -72,7 +72,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from multicam.registry import load_registry, weights_path  # noqa: E402
-from multicam.reid import OsnetOnnxReID, adapter_path  # noqa: E402
+from multicam.reid import OsnetOnnxReID, adapter_path, build_reid, track_vector  # noqa: E402
 
 
 def l2n(matrix):
@@ -84,6 +84,9 @@ def candidates(registry, extra_dir):
     out = []
     for name, entry in registry["models"].items():
         if entry.get("type") != "reid" or entry.get("domain", "person") != "person":
+            continue
+        if entry.get("backend") == "ensemble":
+            out.append((name, None, "ensemble"))
             continue
         if entry.get("backend") not in ("onnx", "openvino_ir"):
             continue
@@ -193,8 +196,8 @@ def evaluate(model, names, halves, groups, negatives, tracklets, cache):
     lookup = dict(zip(files, vectors))
     for name in names:
         a, b = halves[name]
-        early[name] = l2n(np.mean([lookup[str(p)] for _, p in a], axis=0))
-        late[name] = l2n(np.mean([lookup[str(p)] for _, p in b], axis=0))
+        early[name] = track_vector(model, np.array([lookup[str(p)] for _, p in a]))
+        late[name] = track_vector(model, np.array([lookup[str(p)] for _, p in b]))
     pos = np.array([1.0 - early[n] @ late[n] for n in names])
     neg = np.array([1.0 - early[i] @ late[j] for i, j in negatives])
     # single pictures vs a track's average (the in-camera swap check)
@@ -243,8 +246,11 @@ def main():
         if wanted and name not in wanted:
             continue
         try:
-            model = OsnetOnnxReID(path, device=args.device, input_format=input_format,
-                                  adapter=adapter_path(load_registry()["models"].get(name, {})))
+            if input_format == "ensemble":
+                model = build_reid(load_registry()["models"][name], {"device": args.device})
+            else:
+                model = OsnetOnnxReID(path, device=args.device, input_format=input_format,
+                                      adapter=adapter_path(load_registry()["models"].get(name, {})))
             row = dict(model=name, device=model.device,
                        **evaluate(model, names, halves, groups, negatives, tracklets, cache))
         except Exception as error:  # one broken model must not stop the comparison

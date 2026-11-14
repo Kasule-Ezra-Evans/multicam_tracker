@@ -86,6 +86,12 @@ class OsnetOnnxReID:
         return l2_normalize(embeddings.mean(axis=0))
 
 
+def track_vector(embedder, rows):
+    """One L2-normalised vector for a track from its pictures' vectors (rows [N, dim])."""
+    average = getattr(embedder, "average", None)
+    return average(rows) if average is not None else l2_normalize(np.asarray(rows).mean(axis=0))
+
+
 def embed_tracks(embedder, crop_groups):
     """Embed several tracks' crops in ONE model call; one vector per group.
 
@@ -108,8 +114,58 @@ def embed_tracks(embedder, crop_groups):
     for index in range(len(crop_groups)):
         rows = embeddings[owners == index]
         if len(rows):
-            results[index] = l2_normalize(rows.mean(axis=0))
+            results[index] = track_vector(embedder, rows)
     return results
+
+
+class EnsembleReID:
+    """Several Re-ID models used as one.
+
+    Each model's unit vector is scaled by sqrt(its weight) and the parts are
+    joined end to end, so the cosine distance between two joined vectors is
+    exactly the weighted average of the models' own distances. Models trained
+    on different data make different mistakes; together they separate people
+    better (Intel 0277 + our round-2 model: test mAP 0.933 -> 0.940, d' 3.46 ->
+    3.65, docs/ACCURACY_LOG.md Measurement 12). A track's vector averages and
+    normalises each model's part separately, so neither model outweighs the
+    other.
+    """
+
+    def __init__(self, members, weights):
+        self.members = list(members)
+        w = np.asarray(weights, dtype=np.float64)
+        self.scales = np.sqrt(w / w.sum()).astype(np.float32)
+        self.sizes = None
+        self.dim = None
+        self.name = "ensemble"
+
+    @property
+    def device(self):
+        return " + ".join(str(m.device) for m in self.members)
+
+    def embed(self, crops):
+        crops = [c for c in crops if c is not None and c.size > 0]
+        parts = [m.embed(crops) for m in self.members]
+        if not crops or any(len(p) == 0 for p in parts):
+            return np.zeros((0, self.dim or 0), dtype=np.float32)
+        self.sizes = [p.shape[1] for p in parts]
+        out = np.hstack([p * s for p, s in zip(parts, self.scales)]).astype(np.float32)
+        self.dim = out.shape[1]
+        return out
+
+    def average(self, rows):
+        rows = np.asarray(rows, dtype=np.float32)
+        sizes = self.sizes or [rows.shape[1]]
+        out, start = [], 0
+        for size, scale in zip(sizes, self.scales):
+            part = rows[:, start:start + size].mean(axis=0)
+            out.append(scale * part / max(float(np.linalg.norm(part)), 1e-12))
+            start += size
+        return np.concatenate(out).astype(np.float32)
+
+    def embed_track(self, crops):
+        embeddings = self.embed(crops)
+        return None if len(embeddings) == 0 else self.average(embeddings)
 
 
 class HistogramReID:
@@ -188,6 +244,12 @@ def build_reid(entry, config, domain="person"):
     """Create an embedder from a registry entry."""
     from .registry import weights_path
     backend = entry.get("backend", "onnx")
+    if backend == "ensemble":
+        from .registry import load_registry, get_model
+        registry = load_registry()
+        members = [build_reid(get_model(registry, name, "reid", domain), config, domain)
+                   for name in entry["members"]]
+        return EnsembleReID(members, entry.get("weights") or [1.0] * len(members))
     if backend == "histogram":
         return HistogramReID()
     if backend == "stub":

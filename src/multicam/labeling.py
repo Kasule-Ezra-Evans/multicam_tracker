@@ -204,8 +204,8 @@ class Dataset:
             for name in chunk:
                 rows = vectors[owners == name]
                 if len(rows):
-                    mean = rows.mean(axis=0)
-                    self.vectors[name] = mean / max(float(np.linalg.norm(mean)), 1e-12)
+                    from .reid import track_vector
+                    self.vectors[name] = track_vector(self.embedder, rows)
         valid = {k: v for k, v in self.vectors.items() if v is not None}
         if valid:
             np.savez(cache, names=np.array(list(valid)), vectors=np.stack(list(valid.values())))

@@ -87,7 +87,7 @@ def apply_h_many(matrix, x, y):
 class CameraGeometry:
     """Homographies between camera pictures + the learned worth of the evidence."""
 
-    def __init__(self, data):
+    def __init__(self, data, model=None):
         self.data = data
         self.cameras = data["cameras"]
         self.h = {}
@@ -97,7 +97,10 @@ class CameraGeometry:
             self.h[(a, b)] = m
             self.h.setdefault((b, a), np.linalg.inv(m))
         ev = data["evidence"]
-        self.k = float(ev["k"])
+        # k (and a, prior) convert evidence into the Re-ID model's own distance units
+        own = (ev.get("appearance") or {}).get(model) or {}
+        self.model = model if own else None
+        self.k = float(own.get("k", ev["k"]))
         self.sim_edges = np.array(ev["same_moment"]["edges"], dtype=np.float64)
         self.sim_llr = np.array(ev["same_moment"]["llr"], dtype=np.float64)
         self.seq_edges = np.array(ev["one_after"]["edges"], dtype=np.float64)
@@ -107,12 +110,13 @@ class CameraGeometry:
         self.cap = (float(ev.get("min_shift", -0.6)), float(ev.get("max_shift", 0.4)))
         # Appearance distance that says nothing (P(same) = the prior), used when
         # a track has no usable picture: then only where and when can decide.
-        prior = float(ev.get("prior_same", 0.043))
-        self.neutral_distance = float((ev.get("a", 13.75) - np.log(prior / (1.0 - prior))) / self.k)
+        prior = float(own.get("prior_same", ev.get("prior_same", 0.043)))
+        a = float(own.get("a", ev.get("a", 13.75)))
+        self.neutral_distance = float((a - np.log(prior / (1.0 - prior))) / self.k)
 
     # ------------------------------------------------------------ loading
     @classmethod
-    def for_videos(cls, videos, folder=GEOMETRY_DIR):
+    def for_videos(cls, videos, folder=GEOMETRY_DIR, model=None):
         """The geometry file whose cameras all match these videos, or None.
 
         videos: [{"name", "width", "height", "frame_count"}, ...]. Returns
@@ -133,7 +137,7 @@ class CameraGeometry:
                     ok = False
                     break
             if ok:
-                geometry = cls(data)
+                geometry = cls(data, model=model)
                 geometry.path = path
                 return geometry, {name: by_name[name].get("camera_id", name) for name in cams}
         return None, None

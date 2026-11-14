@@ -69,6 +69,8 @@ def main():
     parser.add_argument("--dataset", default="ug_plaza_v1")
     parser.add_argument("--manifest", required=True, help="manifest.json of a run on these videos (sizes, names)")
     parser.add_argument("--model", default="person_reid_retail_0277")
+    parser.add_argument("--also-models", default="",
+                        help="other Re-ID models (comma-separated): fit their own k (distance scale) on the same pairs")
     parser.add_argument("--out", help="output JSON (default models/geometry/<dataset>.json)")
     parser.add_argument("--ransac-px", type=float, default=40.0)
     parser.add_argument("--fit-windows", default=None,
@@ -141,6 +143,8 @@ def main():
     geometry = CameraGeometry({"cameras": cameras, "homographies": homographies, "evidence": neutral})
 
     # 2. pairs of labelled pieces in different cameras, same window, per block
+    pair_names = {}
+
     def pairs(blk):
         rows = []
         windows = defaultdict(list)
@@ -158,6 +162,7 @@ def main():
                     seq = geometry.walking_speed(camera_of[s], paths[s][-1], camera_of[t], paths[t][0])
                 d = 1.0 - float(ds.vectors[a] @ ds.vectors[b])
                 rows.append((owner[a] == owner[b], d, np.nan if sim is None else sim, np.nan if seq is None else seq))
+                pair_names.setdefault(blk, []).append((a, b))
         return np.array(rows, dtype=np.float64)
 
     started = time.time()
@@ -192,6 +197,20 @@ def main():
                                          "same": sim_s.tolist(), "different": sim_d.tolist()},
                          "one_after": {"edges": SEQ_EDGES, "llr": seq_llr.round(4).tolist(), "max_gap": 20.0,
                                        "same": seq_s.tolist(), "different": seq_d.tolist()}}}
+    # the same evidence in other models' distance units (each model measures distance on its own scale)
+    data["evidence"]["appearance"] = {args.model: {"k": k, "a": a, "prior_same": data["evidence"]["prior_same"]}}
+    for other in [m.strip() for m in args.also_models.split(",") if m.strip()]:
+        from multicam.registry import get_model
+        from multicam.reid import build_reid
+        registry = load_registry()
+        embedder = build_reid(get_model(registry, other, "reid", "person"), {"device": "gpu"})
+        other_ds = labeling.Dataset(ds.folder, embedder=embedder, model_name=other)
+        names = sorted({n for a_, b_ in pair_names["train"] for n in (a_, b_)})
+        other_ds._ensure_vectors(names)
+        d_other = np.array([1.0 - float(other_ds.vectors[a_] @ other_ds.vectors[b_]) for a_, b_ in pair_names["train"]])
+        a_o, k_o = logistic_slope(d_other, train[:, 0])
+        data["evidence"]["appearance"][other] = {"k": k_o, "a": a_o, "prior_same": data["evidence"]["prior_same"]}
+        print(f"{other}: P(same) = sigmoid({a_o:.2f} - {k_o:.2f} x distance)")
     fitted = CameraGeometry(data)
 
     # 3. validation: appearance alone vs appearance + geometry
