@@ -325,6 +325,32 @@ Engineering note: the ONNX export failed on Colab (`onnx` package not installed
 in the new Colab image); the scores were already saved. Both notebooks now
 install `onnx` first.
 
+### Measurement 14: today's default on the crowded plaza test minutes; round 3 prepared (2026-11-14)
+
+The full default (ensemble + camera geometry + joining identities) on the plaza
+test minutes (15 people in 2+ cameras; run `test_full_default_*`):
+
+| Plaza test | Extra cameras joined | Purity | Cross-camera, same minute P / R | Minutes apart P / R |
+|---|---|---|---|---|
+| Intel 0277, appearance only | 0.367 | 0.991 | 0.981 / 0.398 | 1.000 / 0.107 |
+| + geometry | 0.333 | 0.990 | 0.977 / 0.316 | 0.444 / 0.143 |
+| **Full default** | **0.413** | 0.989 | 0.978 / 0.338 | 0.545 / 0.214 |
+
+Per person slightly better, per same-minute pair slightly worse (the geometry
+again lowers same-minute recall on these minutes). **Crowds are not solved by
+today's changes.** These test minutes have now been looked at four times and
+are from here on a study set; the exams are the held-out WILDTRACK people and
+the user's footage.
+
+**Round 3 (prepared, `training/colab_round3.ipynb`):** the round-2 recipe on our
+plaza labels + public crowded data: WILDTRACK (EPFL; 7 overlapping cameras,
+dense square; research use) and MOT20 (4 very crowded videos; CC BY-NC-SA 3.0,
+non-commercial): 2,004 MOT20 people / 31,492 pictures (checked on the real
+labels). Crowded exam: WILDTRACK people whose ID ends in 0, 1 or 2, never in
+training (split by person). PRW left out: no reliable official download.
+**Licence consequence: models from round 3 are for research / non-commercial
+use only.**
+
 ### Measurement 13: the whole app on a NEW site, never tuned on (2026-11-14)
 
 **Data.** The user's own footage from a different place: two cameras that do
