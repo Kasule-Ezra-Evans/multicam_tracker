@@ -372,6 +372,33 @@ Lessons: (1) validation was too small and too easy; a development set of 96
 people gave the reliable answer. (2) The app never merges two identities once
 created; a person split early stays split (one cause of "minutes apart" misses).
 
+**The test (scored once, after the decision; runs `test_final_off_*` and
+`test_final_geometry_*`, same code, same test minutes test01–03):**
+
+| Test, cross-camera | Precision | Recall | F1 |
+|---|---|---|---|
+| Same minute: off → geometry | 0.981 → 0.977 | 0.398 → 0.316 | 0.567 → 0.477 |
+| Minutes apart | 1.000 → 0.444 (3 → 9 links) | 0.107 → 0.143 | 0.194 → 0.216 |
+| All, confident | 0.983 → 0.885 | 0.348 → 0.286 | 0.514 → 0.432 |
+
+| Test, per person | People in 2+ cameras | Extra cameras joined | Purity |
+|---|---|---|---|
+| off → geometry | 15 | 0.367 → 0.333 | 0.991 → 0.990 |
+
+**The gain did not show on the test minutes**: per person it is neutral to
+slightly worse (0.367 → 0.333 of extra cameras joined is about one camera link
+of 15 people; purity unchanged), and in pairs the few extra "minutes apart"
+links were mostly wrong (5 of 9). Across all three sets (96 + 9 + 15 people)
+the per-person effect is still positive, but the test does not confirm it, so
+it is reported as **not proven**. The setting stays as decided (changing it now
+would turn the test into a second validation set); a larger labelled test is
+the honest way to settle it.
+
+Note: the test numbers with geometry off (recall 0.348) differ from
+Measurement 5 (0.513) because the test labels were regrouped by the
+consistency fix (Measurement 9) and the app code changed since; within this
+measurement both runs use the same labels and code.
+
 
 ## 2026-11-12 · Step 1: reliable tracking with the models we have
 
