@@ -42,18 +42,23 @@ def iou(a, b):
     return inter / union if union > 0 else 0.0
 
 
-def labelled_test(ds, block="test"):
-    """tracklet -> person for done windows of one block (after cross-window merges)."""
+def labelled_test(ds, block="test", windows=None):
+    """tracklet -> person for done windows of one block (after cross-window merges).
+
+    ``windows``: only these windows (e.g. the development minutes auto01-07).
+    """
     identities, _ = ds.identities()
+    keep = set(windows) if windows else None
     out = {}
     for person, ident in identities.items():
         if ident["block"] == block:
             for name in ident["tracklets"]:
-                out[name] = person
+                if keep is None or ds.tracklets[name]["window"] in keep:
+                    out[name] = person
     return out
 
 
-def analyse(ds, label_of, name, reid=None, thresholds=None):
+def analyse(ds, label_of, name, reid=None, thresholds=None, extra=None):
     """Run the app (current defaults) on just the labelled test windows."""
     from multicam.config import load_config
     from multicam.pipeline import Pipeline
@@ -67,7 +72,8 @@ def analyse(ds, label_of, name, reid=None, thresholds=None):
     workspace = json.loads((ROOT / "data" / "workspace.json").read_text(encoding="utf-8"))
     cameras = [dict(c, info=probe_video(c["path"])) for c in workspace["cameras"]]
     config = load_config(overrides={"time_windows": [[a - 5.0, b + 5.0] for a, b in spans], "motion_gate": False,
-                                            "reid": reid, "threshold_experiment": thresholds})
+                                            "reid": reid, "threshold_experiment": thresholds,
+                                            **(extra or {})})
     run_dir = ROOT / "runs" / f"{name}_{time.strftime('%Y%m%d_%H%M%S')}"
     print(f"Analysing {len(spans)} labelled windows -> {run_dir.name}", flush=True)
     Pipeline(config, cameras, run_dir=run_dir).run()
@@ -150,20 +156,28 @@ def main():
     parser.add_argument("--analyse", action="store_true", help="run the app on the test windows first")
     parser.add_argument("--name", default="answer_key")
     parser.add_argument("--reid", default=None, help="Re-ID model for --analyse (default: the app's choice)")
-    parser.add_argument("--block", choices=["val", "test"], default="test",
-                        help="which labelled minutes to score: val while choosing, test once at the end")
+    parser.add_argument("--block", choices=["train", "val", "test"], default="test",
+                        help="which labelled minutes to score: val while choosing, test once at the end "
+                             "(train with --windows: development minutes the app was never tuned on)")
+    parser.add_argument("--windows", default=None, help="only these labelled windows, comma-separated")
+    parser.add_argument("--config", default=None,
+                        help='experiment settings for --analyse, e.g. {"camera_geometry": "off"}')
     parser.add_argument("--thresholds", default=None,
                         help="experiment only, e.g. {\"strict\": 0.55} (default: the model's calibrated values)")
     args = parser.parse_args()
     ds = get_dataset(args.dataset)
-    label_of = labelled_test(ds, args.block)
+    windows = [w.strip() for w in args.windows.split(",")] if args.windows else None
+    label_of = labelled_test(ds, args.block, windows)
     if not label_of:
         sys.exit(f"No finished {args.block} windows yet: label them in the app (Label people) first.")
     thresholds = json.loads(args.thresholds) if args.thresholds else None
-    run_dir = analyse(ds, label_of, args.name, args.reid, thresholds) if args.analyse or not args.run else Path(args.run)
+    extra = json.loads(args.config) if args.config else None
+    run_dir = (analyse(ds, label_of, args.name, args.reid, thresholds, extra)
+               if args.analyse or not args.run else Path(args.run))
     result = score(ds, label_of, run_dir)
     result["run"] = Path(run_dir).name
     result["block"], result["thresholds"] = args.block, thresholds
+    result["windows"], result["config"] = windows, extra
     print(json.dumps(result, indent=1))
     out = ds.folder / "app_scores.json"
     history = json.loads(out.read_text()) if out.exists() else []

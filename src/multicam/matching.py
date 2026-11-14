@@ -30,6 +30,14 @@ Why it is built this way (the problems it fixes):
     - pictures the reviewer rejected for an identity act as "not this
       person" examples.
 
+* Where and when (optional, src/multicam/geometry.py): when the camera
+  geometry of the site is known, standing on the same spot as the identity in
+  another camera at the same moment, or a believable walk from where it was
+  last seen, lowers the distance; standing somewhere else at the same moment
+  or an impossible speed raises it. All rules then use this effective
+  distance. Being visible in another camera right now is no objection when
+  the geometry shows the SAME spot (that is the same person seen twice).
+
 Tracks that become ready in the same step are assigned together with the
 Hungarian method, so two tracks never take the same identity.
 """
@@ -264,20 +272,23 @@ class Gallery:
         order = np.argsort(row, kind="stable")
         return [(float(row[i]), gids[i], float(margins[i])) for i in order]
 
-    def _level(self, track, identity, distance, margin, camera_id):
+    SAME_SPOT_SHIFT = 0.1  # geometry evidence this strong = the same spot of ground at the same moment
+
+    def _level(self, track, identity, distance, margin, camera_id, geometry=None):
         """strong / possible / None for one proposed link, with the reason."""
         if distance > self.possible:
             return None, "too different"
         if identity.negative_distance(track["embedding"]) < distance:
             return None, "closer to a rejected picture"
-        busy_elsewhere = bool(identity.active_cameras - {camera_id})
+        same_spot = bool(geometry and geometry["kind"] == "same moment" and geometry["shift"] >= self.SAME_SPOT_SHIFT)
+        busy_elsewhere = bool(identity.active_cameras - {camera_id}) and not same_spot
         reasons = []
         if distance > self.strict:
             reasons.append("similar, not certain")
         if margin < self.margin_threshold:
             reasons.append("another person looks almost as close")
         if not track.get("quality_ok", True):
-            reasons.append("few clear pictures")
+            reasons.append("few clear pictures" if not track.get("appearance_missing") else "no clear picture")
         color = track.get("color", "")
         if color and colors_clash(color, identity.main_color()):
             reasons.append(f"clothes {color} vs {identity.main_color()}")
@@ -301,11 +312,15 @@ class Gallery:
         if color:
             identity.colors[color] += 1
 
-    def match_tracks(self, tracks, camera_id, now):
+    def match_tracks(self, tracks, camera_id, now, evidence=None, neutral_distance=None):
         """Match a batch of ready tracks to the gallery (Hungarian method).
 
-        tracks: dicts with "track_key", "embedding" and optionally "quality_ok"
-        and "color" (upper-body colour name).
+        tracks: dicts with "track_key", "embedding" and optionally "quality_ok",
+        "appearance_missing" and "color" (upper-body colour name).
+        evidence: optional {(row, global id): (shift, details)} from the camera
+        geometry; the distance used for every decision is appearance distance
+        minus shift. A track with no usable picture then starts from
+        ``neutral_distance`` (appearance says nothing) instead of "unlike anyone".
         Returns one result per track: global_id, matched_by ('appearance' |
         'new'), level ('strong' | 'possible' | 'new'), distance, margin,
         uncertain (= possible), reason.
@@ -319,6 +334,14 @@ class Gallery:
         cost = np.full((len(tracks), max(len(eligible), 1)), big, dtype=np.float64)
         if eligible:
             cost[:, :len(eligible)] = self.distance_matrix([t["embedding"] for t in tracks], eligible)
+            if evidence is not None:
+                column = {gid: i for i, gid in enumerate(eligible)}
+                for row, track in enumerate(tracks):
+                    if track.get("appearance_missing") and neutral_distance is not None:
+                        cost[row, :len(eligible)] = neutral_distance
+                for (row, gid), (shift, _) in evidence.items():
+                    if gid in column:
+                        cost[row, column[gid]] -= shift
         rows, cols = linear_sum_assignment(cost)
         for row, col in zip(rows, cols):
             if col >= len(eligible) or cost[row, col] > self.possible:
@@ -327,12 +350,16 @@ class Gallery:
             identity = self.identities[gid]
             distance = float(cost[row, col])
             margin = self._rival_margin(cost[row, :len(eligible)], col, eligible)
-            level, reason = self._level(tracks[row], identity, distance, margin, camera_id)
+            geometry = (evidence or {}).get((row, gid), (0.0, None))[1]
+            level, reason = self._level(tracks[row], identity, distance, margin, camera_id, geometry)
             if level is None:
                 continue
-            results[row] = {"global_id": gid, "matched_by": "appearance", "level": level,
-                            "distance": distance, "margin": margin, "uncertain": level == "possible",
-                            "reason": reason}
+            if geometry:
+                note = f"where/when: {geometry['kind']} {geometry['value']} ({geometry['shift']:+.2f})"
+                reason = f"{reason}; {note}" if reason else note
+            results[row] = {"global_id": gid, "matched_by": "appearance+geometry" if geometry else "appearance",
+                            "level": level, "distance": distance, "margin": margin,
+                            "uncertain": level == "possible", "reason": reason, "geometry": geometry}
 
         for row, track in enumerate(tracks):
             if results[row] is None:

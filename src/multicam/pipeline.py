@@ -51,6 +51,7 @@ from .reid import build_reid, embed_tracks
 from .selection import CropKeeper, crop_box
 from .preprocessing import apply_preprocessing
 from .matching import Gallery
+from .geometry import CameraGeometry, as_array, foot
 from .video import CameraReader, FrameFeed, MotionGate, merge_feeds
 from .runlog import RunLogger, STAGES
 from .appearance import clothing_colors
@@ -263,6 +264,9 @@ class Pipeline:
         self.processed = 0
         self.camera_steps = {}  # camera_id -> processed frames of that camera
         self.active = {}        # camera_id -> {track_id: track_state}
+        self.geometry = None    # CameraGeometry when a learned file matches these videos
+        self.geometry_cam = {}  # run camera id -> camera name in the geometry file
+        self.id_paths = {}      # global id -> {camera name: [(t, foot x, foot y, height)]}
         self.trackers = {}
         self.logger = None
         self._build_components()
@@ -636,7 +640,14 @@ class Pipeline:
                   "quality_ok": e is not None and self._quality_ok(t),
                   "color": (all_colors[i][0] if i < len(all_colors) else "")}
                  for i, (t, e) in enumerate(zip(tracks, embeddings))]
-        results = self.person_gallery.match_tracks(batch, job["camera"], job["now"])
+        evidence, neutral = None, None
+        if self.geometry is not None:
+            for item, embedding in zip(batch, embeddings):
+                item["appearance_missing"] = embedding is None
+            evidence = self._geometry_evidence(tracks, job["camera"], job["now"])
+            neutral = self.geometry.neutral_distance
+        results = self.person_gallery.match_tracks(batch, job["camera"], job["now"],
+                                                   evidence=evidence, neutral_distance=neutral)
         groups = job.get("groups", [])
         for index, (track, result, embedding) in enumerate(zip(tracks, results, embeddings)):
             track["global_id"] = result["global_id"]
@@ -646,6 +657,9 @@ class Pipeline:
             track["level"] = result.get("level")
             track["embedding"] = embedding
             track["low_evidence"] = not batch[index]["quality_ok"]
+            if self.geometry is not None and track["level"] != "possible":
+                for sample in track.get("path", []):  # where this identity has been, for later decisions
+                    self._remember_position(track["global_id"], track["camera"], sample)
             if not track["ended"]:
                 self.person_gallery.set_active(result["global_id"], job["camera"], True)
             group = groups[index] if index < len(groups) else None
@@ -684,6 +698,68 @@ class Pipeline:
             track["verify_fail"] = 0
         if track["verify_fail"] >= int(self.config.get("switch_confirmations", 2)):
             self._split_track(track, job["now"], distance)
+
+    # ---------------- where and when (camera geometry, see geometry.py) ----------------
+    def _load_geometry(self):
+        """Use the learned camera geometry when a file matches these videos (config camera_geometry)."""
+        self.geometry, self.geometry_cam = None, {}
+        setting = self.config.get("camera_geometry", "off")
+        if setting in (None, False) or str(setting).strip().lower() in ("off", "false", "no", "0", ""):
+            return
+        videos = [dict(c.get("info") or {}, name=c.get("name", c["id"]), camera_id=c["id"]) for c in self.cameras]
+        geometry, names = CameraGeometry.for_videos(videos)
+        if geometry is None:
+            return
+        self.geometry = geometry
+        self.geometry_cam = {camera_id: name for name, camera_id in names.items()}
+
+    def _record_position(self, track, camera_id, now, box):
+        """Foot point of a track about 5 times a second (and of its identity once decided)."""
+        path = track.setdefault("path", [])
+        if path and now - path[-1][0] < 0.2:
+            return
+        x, y, h = foot(box)
+        sample = (now, x, y, h)
+        path.append(sample)
+        if len(path) > 900:
+            del path[:300]
+        if track["global_id"] is not None and track.get("level") != "possible":
+            self._remember_position(track["global_id"], camera_id, sample)
+
+    def _remember_position(self, global_id, camera_id, sample, keep_seconds=60.0):
+        name = self.geometry_cam.get(camera_id)
+        if name is None:
+            return
+        samples = self.id_paths.setdefault(global_id, {}).setdefault(name, [])
+        if samples and sample[0] <= samples[-1][0]:
+            return
+        samples.append(sample)
+        if len(samples) > 400 and sample[0] - samples[0][0] > keep_seconds:
+            cut = next(i for i, s in enumerate(samples) if sample[0] - s[0] <= keep_seconds)
+            del samples[:cut]
+
+    def _geometry_evidence(self, tracks, camera_id, now):
+        """{(row, global id): (shift, details)} for identities seen recently in OTHER cameras."""
+        cam = self.geometry_cam.get(camera_id)
+        if cam is None:
+            return {}
+        horizon = self.geometry.max_gap
+        others = {}
+        for gid, by_camera in self.id_paths.items():
+            recent = [(name, as_array(samples)) for name, samples in by_camera.items()
+                      if name != cam and samples and samples[-1][0] >= now - horizon - 60.0]
+            if recent:
+                others[gid] = recent
+        out = {}
+        for row, track in enumerate(tracks):
+            path = as_array(track.get("path", []))
+            if len(path) == 0:
+                continue
+            for gid, recent in others.items():
+                shift, details = self.geometry.evidence(cam, path, recent)
+                if details is not None:
+                    out[(row, gid)] = (shift, details)
+        return out
 
     def _split_track(self, track, now, distance):
         """End this part of a track; the same in-camera track continues as a new part."""
@@ -861,9 +937,11 @@ class Pipeline:
             if "info" not in camera:
                 from .video import probe_video
                 camera["info"] = probe_video(camera["path"])
+        self._load_geometry()
         manifest = build_manifest(config, self.cameras, self.registry, self._model_entries(), self.mode)
         manifest["analysis_name"] = self.analysis_name or self.run_dir.name
-        manifest["execution"] = dict(self._execution_info(), decode=decode_info)
+        manifest["execution"] = dict(self._execution_info(), decode=decode_info,
+                                     camera_geometry=self.geometry.path.name if self.geometry else None)
         manifest["hardware"] = hardware_summary()
         write_manifest(self.run_dir, manifest)
         self._save_targets()
@@ -931,6 +1009,8 @@ class Pipeline:
                     track["last_frame"] = item["frame_index"]
                     track["last_seen_step"] = camera_step
                     track["box"] = det["box"]
+                    if self.geometry is not None:
+                        self._record_position(track, camera_id, now, det["box"])
                     if self.target_gids:
                         # Boxes of the selected people for the smooth live player:
                         # streamed once their ID is known, kept until then.

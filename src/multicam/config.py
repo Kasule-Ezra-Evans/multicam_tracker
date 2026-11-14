@@ -46,7 +46,7 @@ def deep_merge(base, override):
 # choice (e.g. the small detector or a guessed threshold) cannot silently undo
 # the accuracy work. Command-line overrides can still set them for experiments.
 MANAGED_KEYS = {"detector", "imgsz", "conf", "reid", "reid_input_size", "tracker", "match_threshold",
-                "threshold_experiment",
+                "threshold_experiment", "camera_geometry",
                 "possible_threshold", "switch_threshold", "margin_threshold", "min_track_frames",
                 "top_k_crops", "classes", "person_id_timing", "embeddings_per_id",
                 # removed features (cars and plates)
