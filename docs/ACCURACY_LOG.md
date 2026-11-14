@@ -292,6 +292,39 @@ choice is made from these):
 The bar for round 2: beat OSNet-AIN's own 0.827 mAP (training helped instead of
 hurt), and ideally approach Intel 0277's 0.933.
 
+### Measurement 10: training round 2 (Colab T4, `training/colab_round2.ipynb`)
+
+All four: OSNet-AIN x1.0 (MSMT17), only conv4 + conv5 learn, 15 rounds, lr
+3e-4, P16 × K4; best round chosen on validation. Winner chosen on validation
+(**`r2_h15_distill`**) before the test was scored once for each run.
+
+| Run | Training people | Best round | Val mAP | Test Rank-1 | Test mAP | Test d′ |
+|---|---|---|---|---|---|---|
+| OSNet-AIN before training | — | — | — | 0.921 | 0.827 | 2.90 |
+| `r2_h8` (8 human minutes) | 177 | 11 | 0.888 | 0.816 | 0.752 | 2.80 |
+| `r2_h15` (15 human minutes) | 263 | 9 | 0.854 | 0.842 | 0.763 | 2.81 |
+| `r2_auto` (8 human + 7 automatic) | 232 | 6 | 0.861 | 0.763 | 0.730 | 2.66 |
+| **`r2_h15_distill`** (h15 + "do not forget", weight 1.0) | 263 | 9 | 0.961 | **0.868** | **0.839** | **3.21** |
+| Intel 0277 (app's model) | — | — | — | 0.921 | 0.933 | 3.46 |
+
+Reading it:
+1. **Forgetting was the round-1 problem, and distillation fixes most of it.**
+   Without it every run ends below the starting model on new people (mAP
+   0.73–0.76 vs 0.827); with it the model beats its starting point (0.839, d′
+   2.90 → 3.21). Rank-1 is still lower than before training (0.868 vs 0.921).
+2. **More human minutes: small gain** (0.752 → 0.763 mAP); with 38 test queries
+   (one query = 0.026 Rank-1) this is within chance, a hint rather than proof.
+3. **Automatic labels hurt** (0.730, below h8 alone): the model's own grouping
+   mistakes teach wrong pairs. Human labels were worth the time.
+4. **Winner's curse:** validation 0.961 vs test 0.839. Validation has only 21
+   query pictures, so the best-looking run there is partly luck.
+5. **Decision: the app keeps Intel 0277**; `r2_h15_distill` is the best model we
+   trained and the base for further work.
+
+Engineering note: the ONNX export failed on Colab (`onnx` package not installed
+in the new Colab image); the scores were already saved. Both notebooks now
+install `onnx` first.
+
 
 ## 2026-11-12 · Step 1: reliable tracking with the models we have
 
