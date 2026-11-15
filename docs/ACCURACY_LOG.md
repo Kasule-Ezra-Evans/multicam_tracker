@@ -325,6 +325,40 @@ Engineering note: the ONNX export failed on Colab (`onnx` package not installed
 in the new Colab image); the scores were already saved. Both notebooks now
 install `onnx` first.
 
+### Measurement 15: the crowded exam, BEFORE round 3 (2026-11-15)
+
+The crowded exam = WILDTRACK people whose ID ends in 0, 1 or 2 (88 people,
+410 query / 2397 gallery pictures, 7 overlapping cameras over a dense square).
+None of them is in any training set, ours or round 3's. Scored with
+`tools/eval_reid_dataset.py` (cross-camera Rank-1 / mAP / d′, Market protocol;
+flip-averaged; the ensemble's members flip-averaged separately, then joined).
+
+| Model | Rank-1 | mAP | d′ |
+|---|---|---|---|
+| Intel 0277 (off the shelf) | **0.610** | 0.336 | 1.34 |
+| OSNet-AIN MSMT17 (public start point) | 0.463 | 0.232 | 1.08 |
+| Ours, round 2 | 0.463 | 0.242 | 1.14 |
+| Ensemble r2 (0277 + ours r2), today's default | 0.598 | **0.343** | **1.37** |
+
+What it says, plainly:
+- **Crowds are much harder than the plaza.** The same ensemble has d′ 3.65 on
+  the plaza test and 1.37 here: same-person and different-person distances
+  overlap heavily. This confirms Measurement 14: appearance is the crowd
+  bottleneck.
+- **Round 2 learnt our plaza, not crowds in general.** It barely moved from its
+  public start point here (mAP 0.232 → 0.242).
+- The ensemble is still the best overall (highest mAP and d′; Rank-1 within one
+  query in a hundred of 0277's).
+- This is the bar for round 3: it must beat **mAP 0.343 / d′ 1.37** here and
+  must not lose on the plaza validation or the new site.
+
+Engineering note: the WILDTRACK zip (6.8 GB, made on a Mac) stores file
+positions past 4 GB minus 4 GB without the ZIP64 fields, which gave "Bad magic
+number" on Colab; `open_zip` in `training/prepare_public_crowds.py` finds each
+file where its header really is (test included). Colab's GPU limit was reached,
+so round 3 also runs on Kaggle (`training/kaggle_round3.ipynb` +
+`tools/pack_for_kaggle.py`), same recipe.
+
 ### Measurement 14: today's default on the crowded plaza test minutes; round 3 prepared (2026-11-14)
 
 The full default (ensemble + camera geometry + joining identities) on the plaza

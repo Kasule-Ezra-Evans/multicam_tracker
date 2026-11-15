@@ -26,11 +26,15 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from multicam.registry import load_registry, weights_path  # noqa: E402
-from multicam.reid import OsnetOnnxReID  # noqa: E402
+from multicam.reid import OsnetOnnxReID, build_reid  # noqa: E402
 from train_osnet import evaluate, read_split  # noqa: E402  (numpy-only parts)
 
 
 def features(model, items):
+    if hasattr(model, "members"):     # ensemble: each member flip-averaged on its own, then joined (exact weights)
+        parts = [features(m, items) for m in model.members]
+        joined = np.hstack([v * s for (v, _, _), s in zip(parts, model.scales)]).astype(np.float32)
+        return joined, parts[0][1], parts[0][2]
     vectors = []
     for start in range(0, len(items), 64):
         images = [cv2.imread(path) for path, _, _ in items[start:start + 64]]
@@ -59,8 +63,11 @@ def main():
         if entry is None:
             print(f"  {name}: not in the registry")
             continue
-        model = OsnetOnnxReID(weights_path(entry), device=args.device,
-                              input_format=entry.get("input_format", "imagenet_rgb"))
+        if entry.get("backend") == "ensemble":
+            model = build_reid(entry, {"device": args.device})
+        else:
+            model = OsnetOnnxReID(weights_path(entry), device=args.device,
+                                  input_format=entry.get("input_format", "imagenet_rgb"))
         results[name] = evaluate(*features(model, query), *features(model, gallery))
         r = results[name]
         print(f"  {name:28s} Rank-1 {r['rank1']}  mAP {r['mAP']}  d' {r['dprime']}  ({r['queries']} queries)")
