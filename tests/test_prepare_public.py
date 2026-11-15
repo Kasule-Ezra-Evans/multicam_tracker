@@ -122,3 +122,25 @@ def test_zip_with_wrapped_positions_is_repaired(tmp_path):
     with zipfile.ZipFile(plain, "w") as w:
         w.writestr("a.txt", b"hello")
     assert prep.open_zip(plain).read("a.txt") == b"hello"
+
+
+def test_mot17_exam_halves_are_cameras(tmp_path):
+    """MOT17 exam: first/second half of a video = two cameras; queries only for people seen in both halves."""
+    path = tmp_path / "MOT17.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        for seq in prep.MOT17_SEQUENCES:
+            rows = [f"{f},1,100,200,60,150,1,1,0.9" for f in range(1, 11)]          # person 1: frames 1-10
+            rows += [f"{f},2,300,200,60,150,1,1,0.9" for f in range(1, 4)]          # person 2: first half only
+            z.writestr(f"MOT17/train/{seq}-FRCNN/gt/gt.txt", "\n".join(rows))
+            z.writestr(f"MOT17/train/{seq}-DPM/gt/gt.txt", "1,9,1,1,60,150,1,1,0.9")  # duplicate copy: ignored
+            for f in range(1, 11):
+                ok, data = cv2.imencode(".jpg", np.full((1080, 1920, 3), 90, np.uint8))
+                z.writestr(f"MOT17/train/{seq}-FRCNN/img1/{f:06d}.jpg", data.tobytes())
+    exam = tmp_path / "exam"
+    counts = prep.mot17_exam(path, exam, per_half=4, min_height=64, min_visibility=0.5)
+    queries = list((exam / "test" / "query").glob("*.jpg"))
+    assert counts["people"] == 14 and len(queries) == 14           # person 1: one query per half, 7 videos
+    assert {int(q.name.split("_")[0]) % 1000 for q in queries} == {1}
+    cams = {q.name.split("_")[1] for q in queries if q.name.startswith("40001_")}
+    assert cams == {"c31s1", "c32s1"}                              # MOT17-02: halves are cameras 31 and 32
+    assert any(g.name.startswith("40002_") for g in (exam / "test" / "gallery").glob("*.jpg"))  # distractor

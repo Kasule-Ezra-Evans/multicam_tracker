@@ -121,6 +121,9 @@ def main():
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--max-batches", type=int, default=0, help="smoke test: stop each epoch early")
+    parser.add_argument("--own-share", type=float, default=0.0,
+                        help="share of each batch's people taken from OUR footage (person numbers below 10000); "
+                             "0 = no balancing. 0.5 = half ours, half public crowds")
     parser.add_argument("--checkpoint-every", type=int, default=0,
                         help="also save every N batches inside an epoch (CPU runs); 0 = only after each epoch")
     parser.add_argument("--progress-every", type=int, default=50, help="print a progress line every N batches")
@@ -173,10 +176,13 @@ def main():
     class PK(Sampler):
         """P people x K pictures per batch (triplet loss needs several per person)."""
 
-        def __init__(self, items, p, k, seed):
+        def __init__(self, items, p, k, seed, own_share=0.0):
             self.by_person = defaultdict(list)
             for i, (_, person, _) in enumerate(items):
                 self.by_person[person].append(i)
+            self.own = [q for q in self.by_person if q < 10000]       # our footage (plaza)
+            self.public = [q for q in self.by_person if q >= 10000]   # WILDTRACK / MOT20
+            self.own_count = (round(p * own_share) if own_share > 0 and self.own and self.public else 0)
             self.p, self.k, self.rng = p, k, random.Random(seed)
             self.length = (len(items) // (p * k)) * p * k
             self.skip = 0          # batches of this epoch already trained (resume inside an epoch)
@@ -185,7 +191,11 @@ def main():
             persons = list(self.by_person)
             batches = []
             for _ in range(max(1, self.length // (self.p * self.k))):
-                chosen = self.rng.sample(persons, min(self.p, len(persons)))
+                if self.own_count:
+                    chosen = (self.rng.sample(self.own, min(self.own_count, len(self.own)))
+                              + self.rng.sample(self.public, min(self.p - self.own_count, len(self.public))))
+                else:
+                    chosen = self.rng.sample(persons, min(self.p, len(persons)))
                 batch = []
                 for person in chosen:
                     pool = self.by_person[person]
@@ -292,7 +302,10 @@ def main():
                 "rank1": before["rank1"], "dprime": before["dprime"]}
         save(out / "best.pth", 0)
 
-    sampler = PK(train, args.p, args.k, args.seed)
+    sampler = PK(train, args.p, args.k, args.seed, args.own_share)
+    if sampler.own_count:
+        print(f"balanced batches: {sampler.own_count} of {args.p} people from our footage "
+              f"({len(sampler.own)} people), the rest from public crowds ({len(sampler.public)} people)")
     per_epoch = max(1, sampler.length // (args.p * args.k))
     loader = DataLoader(Pictures(train, train_tf), batch_size=args.p * args.k,
                         sampler=sampler, num_workers=args.workers, drop_last=True)
