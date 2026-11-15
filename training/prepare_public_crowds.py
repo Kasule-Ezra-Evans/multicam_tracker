@@ -79,7 +79,7 @@ def open_zip(path, wrap=ZIP_WRAP):
         for offset in range(info.header_offset % wrap, size, wrap):
             fp.seek(offset)
             head = fp.read(30)
-            if (len(head) == 30 and head[:4] == b"PK"
+            if (len(head) == 30 and head[:4] == b"PK\x03\x04"
                     and fp.read(struct.unpack("<H", head[26:28])[0]) == name):
                 break
         else:
