@@ -325,6 +325,49 @@ Engineering note: the ONNX export failed on Colab (`onnx` package not installed
 in the new Colab image); the scores were already saved. Both notebooks now
 install `onnx` first.
 
+### Measurement 16: round 3 (trained with crowds) — better in crowds, worse on our sites; NOT adopted (2026-11-15)
+
+**Model.** `osnet_ain_ours_r3`: round 2's recipe (conv4+conv5, distillation 1.0,
+10 epochs) on plaza v2 + WILDTRACK training people + MOT20 (2489 people,
+61,413 pictures), Kaggle T4. Best epoch 6 by plaza validation mAP.
+`person_reid_ensemble_r3` = Intel 0277 + r3, equal weights. Decision rule fixed
+before scoring: r3 replaces the default only if it wins without losing on our
+own sites.
+
+| | Ens. r2 (default) | **Ens. r3** | Ours r2 | Ours r3 |
+|---|---|---|---|---|
+| Crowded exam (88 WILDTRACK people): Rank-1 / mAP / d′ | 0.598 / 0.343 / 1.37 | **0.625 / 0.359 / 1.50** | 0.463 / 0.242 / 1.14 | 0.513 / 0.275 / 1.44 |
+| Plaza validation (21 queries): Rank-1 / mAP / d′ | **1.000 / 0.980 / 5.00** | 0.952 / 0.952 / 4.71 | 1.000 / 0.962 / 4.69 | 0.952 / 0.916 / 3.96 |
+| Plaza test (38, study set), single model: Rank-1 / mAP | — | — | 0.868 / 0.839 | 0.842 / 0.820 |
+
+Whole app on the NEW site (test only, never tuned on), ensembles:
+
+| New site | **Ens. r2 (default)** | Ens. r3 |
+|---|---|---|
+| Cross-camera, same minute: precision / recall | **1.000 / 0.667** (6 of 9) | 1.000 / 0.444 (4 of 9) |
+| Cross-camera, minutes apart: wrong links | **0** | 2 |
+| Same camera, minutes apart: precision / recall | **0.750 / 0.500** | 0.692 / 0.500 |
+| Same camera, same minute: precision / recall | **0.946 / 0.862** | 0.935 / 0.821 |
+| Purity of app identities (per person) | **1.000** | 0.971 |
+
+**Decision: the default stays `person_reid_ensemble_r2`.** Round 3 learnt the
+public crowds (its exam is the same square and cameras as its WILDTRACK training
+people, only different people), but lost a little on everything from OUR sites,
+including the new site where it made two wrong cross-camera links. Each new-site
+row rests on few links (9 cross-camera), but every row moved the same way.
+
+Lesson: adding other people's crowds to training does not by itself transfer to
+our cameras; our plaza went from all of the training pictures (round 2) to 37%
+of them (22,604 of 61,413), and the model drifted toward the public scenes. Both
+round-3 models stay in the registry as experiments (non-commercial licence).
+
+Engineering notes: Colab's GPU limit was reached, so round 3 trained on Kaggle
+(the package first missed `export_osnet.py`; the notebook now writes it and
+checks the code imports before the long steps). `train_osnet.py` now prints
+progress, saves inside an epoch (`--checkpoint-every`) and can continue a CPU
+run on a GPU and back; CPU training was measured at ~60 s per 64-picture batch
+(about 140 h for this recipe), so it is not an option.
+
 ### Measurement 15: the crowded exam, BEFORE round 3 (2026-11-15)
 
 The crowded exam = WILDTRACK people whose ID ends in 0, 1 or 2 (88 people,

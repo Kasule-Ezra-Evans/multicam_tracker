@@ -572,3 +572,45 @@ models:
       margin: 0.072
       source: tools/reid_benchmark.py on first_try
       dprime: 11.614
+  osnet_ain_ours_r3:
+    name: osnet_ain_ours_r3
+    type: reid
+    architecture: osnet_ain_x1_0
+    backend: onnx
+    weights: models/reid/osnet_ain_ours_r3.onnx
+    input_format: imagenet_rgb
+    trained_on: ug_plaza_v2 (263 people) + WILDTRACK training people (ID not ending 0/1/2) + MOT20 train
+      (2489 people, 61413 pictures; conv4+conv5, distillation 1.0, 10 epochs, best epoch 6; Kaggle T4)
+    licence: MIT (OSNet); trained on WILDTRACK (research use) and MOT20 (CC BY-NC-SA 3.0) -> NON-COMMERCIAL
+      use only unless the dataset owners agree
+    status: ready
+    params: null
+    notes: 'Experiment (training round 3, crowds), not adopted. Crowded exam: Rank-1 0.513, mAP 0.275,
+      d'' 1.44 (r2: 0.463 / 0.242 / 1.14). Plaza test (38, a study set): 0.842 / 0.820 / 3.16 (r2: 0.868 /
+      0.839 / 3.21). See docs/ACCURACY_LOG.md, Measurement 16.'
+    domain: person
+    category: export_elsewhere
+    sha256: 48416aefba04e651e43da176c97590394dc33dad949ddfd8d1c06e6148ad39a0
+    size_mb: 8.74
+  person_reid_ensemble_r3:
+    name: person_reid_ensemble_r3
+    type: reid
+    domain: person
+    architecture: ensemble
+    backend: ensemble
+    members: [person_reid_retail_0277, osnet_ain_ours_r3]
+    member_weights: [0.5, 0.5]   # how much each member counts (not a file)
+    trained_on: Intel 0277 (as is) + our round-3 OSNet-AIN (plaza + WILDTRACK + MOT20)
+    licence: Apache-2.0 (Intel 0277) + round-3 OSNet (NON-COMMERCIAL, see osnet_ain_ours_r3)
+    status: ready
+    params: null
+    notes: 'Experiment, NOT adopted (Measurement 16): best on the crowded WILDTRACK exam (mAP 0.359,
+      d'' 1.50 vs 0.343 / 1.37) but worse than the r2 ensemble on plaza validation and on the new site
+      (2 wrong cross-camera links). Thresholds copied from the r2 ensemble (not calibrated).'
+    category: export_elsewhere
+    thresholds:
+      strict: 0.35
+      possible: 0.52
+      switch: 0.28
+      margin: 0.072
+      source: copied from person_reid_ensemble_r2 (not yet calibrated)
