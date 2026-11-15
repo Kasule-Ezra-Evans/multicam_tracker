@@ -614,3 +614,44 @@ models:
       switch: 0.28
       margin: 0.072
       source: copied from person_reid_ensemble_r2 (not yet calibrated)
+  osnet_ain_ours_r3b:
+    name: osnet_ain_ours_r3b
+    type: reid
+    architecture: osnet_ain_x1_0
+    backend: onnx
+    weights: models/reid/osnet_ain_ours_r3b.onnx
+    input_format: imagenet_rgb
+    trained_on: same data as osnet_ain_ours_r3 (plaza v2 + WILDTRACK training people + MOT20), balanced
+      batches (--own-share 0.5, half plaza people per batch); best epoch 3 by plaza validation mAP; Kaggle T4
+    licence: MIT (OSNet); trained on WILDTRACK (research use) and MOT20 (CC BY-NC-SA 3.0) -> NON-COMMERCIAL
+      use only unless the dataset owners agree
+    status: ready
+    params: null
+    notes: 'Experiment (training round 3b). Plaza test (38, a study set): Rank-1 0.868, mAP 0.834, d'' 3.25.
+      See docs/ACCURACY_LOG.md, Measurement 17.'
+    domain: person
+    category: export_elsewhere
+    sha256: 240a7c32e7e598a952072267fc01765350e0eae0e393c087f44a41bc1fdb3129
+    size_mb: 8.74
+  person_reid_ensemble_r3b:
+    name: person_reid_ensemble_r3b
+    type: reid
+    domain: person
+    architecture: ensemble
+    backend: ensemble
+    members: [person_reid_retail_0277, osnet_ain_ours_r3b]
+    member_weights: [0.5, 0.5]   # how much each member counts (not a file)
+    trained_on: Intel 0277 (as is) + our round-3b OSNet-AIN (balanced plaza + crowds)
+    licence: Apache-2.0 (Intel 0277) + round-3b OSNet (NON-COMMERCIAL, see osnet_ain_ours_r3b)
+    status: ready
+    params: null
+    notes: 'Experiment, NOT adopted (Measurement 17): WILDTRACK exam 0.595 / 0.342 / 1.42, MOT17 exam
+      0.904 / 0.821 / 3.66, plaza val 0.952 / 0.962 / 4.98 (Rank-1 / mAP / d''): no clear win over the r2
+      ensemble. Thresholds copied from the r2 ensemble (not calibrated).'
+    category: export_elsewhere
+    thresholds:
+      strict: 0.35
+      possible: 0.52
+      switch: 0.28
+      margin: 0.072
+      source: copied from person_reid_ensemble_r2 (not yet calibrated)

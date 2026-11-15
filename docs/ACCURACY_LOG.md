@@ -325,6 +325,40 @@ Engineering note: the ONNX export failed on Colab (`onnx` package not installed
 in the new Colab image); the scores were already saved. Both notebooks now
 install `onnx` first.
 
+### Measurement 17: round 3b (balanced batches) and a second crowded exam (MOT17); NOT adopted (2026-11-16)
+
+**Model.** `osnet_ain_ours_r3b`: round 3's data, but each batch has half its
+people from our plaza (`--own-share 0.5`). Best epoch 3 by plaza validation.
+**New exam.** MOT17 (7 public street videos, other places than any training
+data; never trained on): the first and second half of each video count as two
+cameras, so it asks "find this person again later". 427 people, 228 queries,
+3832 gallery pictures. Easier than WILDTRACK: same camera, same light, a gap
+of seconds to a minute.
+
+| | WILDTRACK exam: R1 / mAP / d′ | MOT17 exam: R1 / mAP / d′ | Plaza val: R1 / mAP / d′ |
+|---|---|---|---|
+| Intel 0277 | 0.610 / 0.336 / 1.34 | 0.904 / 0.816 / 3.50 | 0.905 / 0.932 / 4.56 |
+| Ours r2 | 0.463 / 0.242 / 1.14 | 0.737 / 0.609 / 2.85 | 1.000 / 0.962 / 4.69 |
+| Ours r3 | 0.513 / 0.275 / 1.44 | 0.820 / 0.693 / 3.30 | 0.952 / 0.916 / 3.96 |
+| Ours r3b | 0.470 / 0.248 / 1.23 | 0.816 / 0.677 / 3.23 | 0.952 / 0.919 / 4.44 |
+| **Ens. r2 (default)** | 0.598 / 0.343 / 1.37 | 0.895 / 0.816 / 3.54 | **1.000 / 0.980 / 5.00** |
+| Ens. r3 | **0.625 / 0.359 / 1.50** | **0.912 / 0.823 / 3.66** | 0.952 / 0.952 / 4.71 |
+| Ens. r3b | 0.595 / 0.342 / 1.42 | 0.904 / 0.821 / 3.66 | 0.952 / 0.962 / 4.98 |
+
+What it says:
+- **Balancing kept the plaza but gave back the WILDTRACK gain**: r3b sits
+  between r2 and r3 everywhere. There is no free lunch in the mix: more crowd
+  share = better on public crowds, worse on our cameras.
+- **On MOT17 every trained model beats r2 by a lot alone (mAP 0.61 → 0.68–0.69)**,
+  but the ensembles differ by under 0.01 mAP (about 2 of 228 queries): Intel
+  0277 already does most of the work there.
+- **Decision: the default stays `person_reid_ensemble_r2`; the new-site test
+  was NOT run.** The exams show no clear win, so spending the test footage on
+  it would only wear it out.
+- Lesson: three rounds of fine-tuning the same small model (OSNet-AIN, 2.2 M
+  parameters) moved crowd scores by a few hundredths. The next lever is a
+  stronger model family, not more of the same recipe.
+
 ### Measurement 16: round 3 (trained with crowds) — better in crowds, worse on our sites; NOT adopted (2026-11-15)
 
 **Model.** `osnet_ain_ours_r3`: round 2's recipe (conv4+conv5, distillation 1.0,
