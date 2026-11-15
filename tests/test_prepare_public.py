@@ -87,3 +87,38 @@ def test_stages_then_assemble(tmp_path, monkeypatch):
     import pytest
     with pytest.raises(SystemExit):
         prep.assemble(plaza, [tmp_path / "parts" / "wildtrack", tmp_path / "parts" / "mot20"], out, exam)
+
+
+def test_zip_with_wrapped_positions_is_repaired(tmp_path):
+    """WILDTRACK's 6.8 GB zip (made on a Mac) stores positions minus 4 GB with no ZIP64 correction.
+    Same flaw in miniature: positions stored minus the start of the 2nd file; open_zip must still read all."""
+    import struct as st
+    path = tmp_path / "wrapped.zip"
+    files = {"big.bin": bytes(range(256)) * 40, "Wildtrack_dataset/annotations_positions/00000000.json": b"[]",
+             "x/C1/00000000.png": b"PNGDATA"}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    with zipfile.ZipFile(path) as z:
+        wrap = z.infolist()[1].header_offset
+    data = bytearray(path.read_bytes())
+    end = data.rfind(b"PK\x05\x06")
+    cd = st.unpack("<I", data[end + 16:end + 20])[0]
+    pos = cd
+    while data[pos:pos + 4] == b"PK\x01\x02":
+        offset = st.unpack("<I", data[pos + 42:pos + 46])[0]
+        data[pos + 42:pos + 46] = st.pack("<I", offset % wrap if offset >= wrap else offset)
+        nl, el, cl = st.unpack("<3H", data[pos + 28:pos + 34])
+        pos += 46 + nl + el + cl
+    data[end + 16:end + 20] = st.pack("<I", cd - wrap)
+    path.write_bytes(bytes(data))
+    import pytest
+    with pytest.raises(zipfile.BadZipFile):          # what Colab hit
+        with zipfile.ZipFile(path) as z:
+            [z.read(n) for n in z.namelist()]
+    z = prep.open_zip(path, wrap=wrap)
+    assert {n: z.read(n) for n in z.namelist()} == files
+    plain = tmp_path / "plain.zip"                   # a normal zip is left untouched
+    with zipfile.ZipFile(plain, "w") as w:
+        w.writestr("a.txt", b"hello")
+    assert prep.open_zip(plain).read("a.txt") == b"hello"

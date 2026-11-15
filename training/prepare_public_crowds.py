@@ -36,6 +36,7 @@ import argparse
 import io
 import json
 import shutil
+import struct
 import subprocess
 import zipfile
 from collections import defaultdict
@@ -60,6 +61,42 @@ def download(url, dest):
     if not zipfile.is_zipfile(dest):
         raise SystemExit(f"{dest.name} is incomplete: run again (the download continues where it stopped)")
     return dest
+
+
+ZIP_WRAP = 2 ** 32
+
+
+def open_zip(path, wrap=ZIP_WRAP):
+    """Open a zip, repairing big archives made on a Mac (WILDTRACK, 6.8 GB): past 4 GB they store every
+    file position minus 4 GB, without the ZIP64 fields that should correct it, so Python reads the wrong
+    place ("Bad magic number for file header"). Each entry is found where its header really is."""
+    z = zipfile.ZipFile(path)
+    fp = z.fp
+    size = fp.seek(0, 2)
+    moved = 0
+    for info in z.infolist():
+        name = info.orig_filename.encode("utf-8" if info.flag_bits & 0x800 else "cp437")
+        for offset in range(info.header_offset % wrap, size, wrap):
+            fp.seek(offset)
+            head = fp.read(30)
+            if (len(head) == 30 and head[:4] == b"PK"
+                    and fp.read(struct.unpack("<H", head[26:28])[0]) == name):
+                break
+        else:
+            raise SystemExit(f"{Path(path).name}: {info.filename} is missing (damaged download: delete the zip "
+                             f"and run again)")
+        if offset != info.header_offset:
+            info.header_offset = offset
+            moved += 1
+    if moved:
+        end = z.start_dir                  # newer Pythons check entries do not overlap: recompute their ends
+        for info in sorted(z.infolist(), key=lambda i: i.header_offset, reverse=True):
+            if hasattr(info, "_end_offset"):
+                info._end_offset = end
+            end = info.header_offset
+        print(f"{Path(path).name}: repaired the positions of {moved} of {len(z.infolist())} files "
+              f"(zip made on a Mac, larger than 4 GB)")
+    return z
 
 
 def evenly(items, count):
@@ -92,7 +129,7 @@ def real_files(names):
 
 def wildtrack(zip_path, train_dir, exam_dir, per_view, min_height, dry_run):
     import cv2
-    z = zipfile.ZipFile(zip_path)
+    z = open_zip(zip_path)
     names = real_files(z.namelist())
     annotations = sorted(n for n in names if "annotations_positions/" in n and n.endswith(".json"))
     images = {}
@@ -152,8 +189,8 @@ def wildtrack(zip_path, train_dir, exam_dir, per_view, min_height, dry_run):
 
 def mot20(zip_path, train_dir, per_person, min_height, min_visibility, dry_run, labels_zip=None):
     import cv2
-    z = zipfile.ZipFile(zip_path) if zip_path else None
-    labels = zipfile.ZipFile(labels_zip) if labels_zip else z
+    z = open_zip(zip_path) if zip_path else None
+    labels = open_zip(labels_zip) if labels_zip else z
     names = real_files(labels.namelist())
     image_names = set(real_files(z.namelist())) if z is not None else set()
     counts = defaultdict(int)
