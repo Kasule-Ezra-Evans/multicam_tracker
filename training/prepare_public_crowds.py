@@ -24,8 +24,12 @@ Output (Market-1501 style, like our own exports):
 Person numbers: plaza as is (1-999), WILDTRACK 10000+ID, MOT20 20000 +
 5000 x sequence + ID. Cameras: plaza 1-7, WILDTRACK 11-17, MOT20 21-24.
 
-  python prepare_public_crowds.py --plaza data/ug_plaza_v2 --out data/ug_plaza_r3 --exam data/wildtrack_exam
-  python prepare_public_crowds.py ... --dry-run      # counts only (labels must be readable)
+Works in stages, so an interrupted Colab session loses at most one stage:
+  python prepare_public_crowds.py part wildtrack --to data/parts/wildtrack   # download, convert, DONE marker
+  python prepare_public_crowds.py part mot20 --to data/parts/mot20
+  python prepare_public_crowds.py assemble --plaza data/ug_plaza_v2 --parts data/parts/wildtrack,data/parts/mot20
+      --out data/ug_plaza_r3 --exam data/wildtrack_exam                        # READY marker
+  python prepare_public_crowds.py count-mot20 --labels MOT20Labels.zip      # counts only
 """
 
 import argparse
@@ -50,9 +54,11 @@ def download(url, dest):
     if dest.exists() and zipfile.is_zipfile(dest):
         print(f"have {dest.name}")
         return dest
-    print(f"downloading {url} ...", flush=True)
-    subprocess.run(["wget", "-c", "-q", "--show-progress", "--progress=bar:force:noscroll", url, "-O", str(dest)],
-                   check=True)
+    print(f"downloading {url} (large: this takes a while, do not stop it) ...", flush=True)
+    subprocess.run(["wget", "-c", "--tries=30", "--retry-connrefused", "--waitretry=10", "--read-timeout=60",
+                    "-q", "--show-progress", "--progress=bar:force:noscroll", url, "-O", str(dest)], check=True)
+    if not zipfile.is_zipfile(dest):
+        raise SystemExit(f"{dest.name} is incomplete: run again (the download continues where it stopped)")
     return dest
 
 
@@ -190,68 +196,102 @@ def mot20(zip_path, train_dir, per_person, min_height, min_visibility, dry_run, 
     return dict(counts)
 
 
+LICENCES = {
+    "WILDTRACK": "research use; cite Chavdarova et al., CVPR 2018 (no licence text on the download page)",
+    "MOT20": "CC BY-NC-SA 3.0 (non-commercial, share-alike); cite Dendorfer et al. 2020",
+    "ug_plaza": "public plaza footage, labelled by us"}
+
+
+def part(name, to, downloads, args):
+    """Download one public dataset, convert it, write DONE; the big zip is deleted afterwards."""
+    to = Path(to)
+    if to.exists():
+        shutil.rmtree(to)
+    (to / "train").mkdir(parents=True)
+    if name == "wildtrack":
+        source = download(WILDTRACK_URL, downloads / "Wildtrack_dataset_full.zip")
+        counts = wildtrack(source, to / "train", to / "exam", args.wildtrack_per_view, args.min_height, False)
+        ok = counts.get("train", 0) > 0 and counts.get("query", 0) > 0
+    else:
+        source = download(MOT20_URL, downloads / "MOT20.zip")
+        counts = mot20(source, to / "train", args.mot20_per_person, args.min_height, args.min_visibility, False)
+        ok = counts.get("train", 0) > 0
+    if not ok:
+        raise SystemExit(f"{name}: nothing usable came out ({counts}): not marking it done")
+    licence = LICENCES["MOT20" if name == "mot20" else "WILDTRACK"]
+    (to / "DONE").write_text(json.dumps({"source": name, "counts": counts, "licence": licence}), encoding="utf-8")
+    if not args.keep_zip:
+        Path(source).unlink(missing_ok=True)   # frees 5-7 GB of Colab disk
+    print(f"{name} done: {counts}")
+
+
+def assemble(plaza, parts, out, exam):
+    """Our plaza dataset + the finished parts -> the round-3 training set (READY marker)."""
+    out, exam = Path(out), Path(exam)
+    for folder in (out, exam):
+        if folder.exists():
+            shutil.rmtree(folder)
+    shutil.copytree(plaza, out, ignore=shutil.ignore_patterns("features_*", "adapter_*", "scores_*"))
+    summary = {"plaza_train_pictures": len(list((out / "train").glob("*.jpg"))), "sources": {}}
+    for folder in parts:
+        folder = Path(folder)
+        done = folder / "DONE"
+        if not done.exists():
+            raise SystemExit(f"{folder} is not finished (no DONE marker)")
+        info = json.loads(done.read_text(encoding="utf-8"))
+        for picture in (folder / "train").glob("*.jpg"):
+            shutil.copyfile(picture, out / "train" / picture.name)
+        if (folder / "exam").exists():
+            shutil.copytree(folder / "exam", exam)
+        summary["sources"][info["source"]] = info["counts"]
+    if not (exam / "test" / "query").exists():
+        raise SystemExit("no crowded exam (the WILDTRACK part is missing)")
+    summary["licences"] = LICENCES
+    summary["exam"] = f"WILDTRACK people whose ID ends in {EXAM_DIGITS}: never in training"
+    data = json.loads((out / "dataset.json").read_text(encoding="utf-8"))
+    data.update(summary)
+    data["dataset"] = out.name
+    (out / "dataset.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+    (exam / "dataset.json").write_text(json.dumps({"dataset": exam.name, "source": "WILDTRACK held-out people",
+                                                   "licence": LICENCES["WILDTRACK"]}, indent=1), encoding="utf-8")
+    (out / "READY").write_text("ok", encoding="utf-8")
+    people = len({p.name.split("_")[0] for p in (out / "train").glob("*.jpg")})
+    print(f"round 3 training set: {people} people, {len(list((out / 'train').glob('*.jpg')))} pictures -> {out}")
+    print(f"crowded exam: {len(list((exam / 'test' / 'query').glob('*.jpg')))} query, "
+          f"{len(list((exam / 'test' / 'gallery').glob('*.jpg')))} gallery pictures -> {exam}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--plaza", required=True, help="our exported dataset (train/, val/, test/)")
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--exam", required=True)
-    parser.add_argument("--downloads", default="/content/public")
-    parser.add_argument("--wildtrack-per-view", type=int, default=8, help="pictures per person per camera")
-    parser.add_argument("--mot20-per-person", type=int, default=16)
-    parser.add_argument("--min-height", type=int, default=64)
-    parser.add_argument("--min-visibility", type=float, default=0.5)
-    parser.add_argument("--mot20-labels", default=None, help="MOT20Labels.zip (dry run without the 5 GB zip)")
-    parser.add_argument("--dry-run", action="store_true")
+    sub = parser.add_subparsers(dest="command", required=True)
+    one = sub.add_parser("part", help="download and convert one public dataset")
+    one.add_argument("name", choices=["wildtrack", "mot20"])
+    one.add_argument("--to", required=True)
+    one.add_argument("--downloads", default="/content/public")
+    one.add_argument("--keep-zip", action="store_true")
+    one.add_argument("--wildtrack-per-view", type=int, default=8, help="pictures per person per camera")
+    one.add_argument("--mot20-per-person", type=int, default=16)
+    one.add_argument("--min-height", type=int, default=64)
+    one.add_argument("--min-visibility", type=float, default=0.5)
+    joined = sub.add_parser("assemble", help="plaza dataset + finished parts -> round-3 training set")
+    joined.add_argument("--plaza", required=True)
+    joined.add_argument("--parts", required=True, help="comma-separated part folders")
+    joined.add_argument("--out", required=True)
+    joined.add_argument("--exam", required=True)
+    count = sub.add_parser("count-mot20", help="MOT20 counts from MOT20Labels.zip only")
+    count.add_argument("--labels", required=True)
+    count.add_argument("--mot20-per-person", type=int, default=16)
+    count.add_argument("--min-height", type=int, default=64)
+    count.add_argument("--min-visibility", type=float, default=0.5)
     args = parser.parse_args()
-
-    downloads = Path(args.downloads)
-    downloads.mkdir(parents=True, exist_ok=True)
-    out, exam = Path(args.out), Path(args.exam)
-    if not args.dry_run:
-        for folder in (out, exam):
-            if folder.exists():
-                shutil.rmtree(folder)
-        shutil.copytree(args.plaza, out, ignore=shutil.ignore_patterns("features_*", "adapter_*", "scores_*"))
-    train_dir = out / "train"
-    plaza_pictures = len(list(train_dir.glob("*.jpg"))) if train_dir.exists() else 0
-
-    summary = {"dataset": out.name, "plaza_train_pictures": plaza_pictures, "sources": {}}
-    if args.mot20_labels and args.dry_run:
-        summary["sources"]["MOT20"] = mot20(None, train_dir, args.mot20_per_person, args.min_height,
-                                            args.min_visibility, True, labels_zip=args.mot20_labels)
+    if args.command == "part":
+        downloads = Path(args.downloads)
+        downloads.mkdir(parents=True, exist_ok=True)
+        part(args.name, args.to, downloads, args)
+    elif args.command == "assemble":
+        assemble(args.plaza, [x for x in args.parts.split(",") if x], args.out, args.exam)
     else:
-        wt = download(WILDTRACK_URL, downloads / "Wildtrack_dataset_full.zip")
-        summary["sources"]["WILDTRACK"] = wildtrack(wt, train_dir, exam, args.wildtrack_per_view,
-                                                    args.min_height, args.dry_run)
-        mt = download(MOT20_URL, downloads / "MOT20.zip")
-        summary["sources"]["MOT20"] = mot20(mt, train_dir, args.mot20_per_person, args.min_height,
-                                            args.min_visibility, args.dry_run)
-    summary["licences"] = {
-        "WILDTRACK": "research use; cite Chavdarova et al., CVPR 2018 (no licence text on the download page)",
-        "MOT20": "CC BY-NC-SA 3.0 (non-commercial, share-alike); cite Dendorfer et al. 2020",
-        "ug_plaza": "public plaza footage, labelled by us"}
-    summary["exam"] = f"WILDTRACK people whose ID ends in {EXAM_DIGITS}: never in training"
-    if not args.dry_run:
-        old = json.loads((out / "dataset.json").read_text(encoding="utf-8"))
-        old.update(summary)
-        (out / "dataset.json").write_text(json.dumps(old, indent=1), encoding="utf-8")
-        exam.mkdir(parents=True, exist_ok=True)
-        (exam / "dataset.json").write_text(json.dumps({"dataset": exam.name, "source": "WILDTRACK held-out people",
-                                                       "licence": summary["licences"]["WILDTRACK"]}, indent=1),
-                                           encoding="utf-8")
-        exam_pictures = len(list((exam / "test" / "query").glob("*.jpg")))
-        wildtrack_train = summary["sources"].get("WILDTRACK", {}).get("train", 0)
-        mot20_train = summary["sources"].get("MOT20", {}).get("train", 0)
-        if not exam_pictures or not wildtrack_train or not mot20_train:
-            raise SystemExit(f"preparation incomplete (exam {exam_pictures}, WILDTRACK {wildtrack_train}, "
-                             f"MOT20 {mot20_train} pictures): not saving anything")
-        (out / "READY").write_text("ok", encoding="utf-8")
-        total = len(list(train_dir.glob("*.jpg")))
-        people = len({p.name.split("_")[0] for p in train_dir.glob("*.jpg")})
-        print(f"\nround 3 training set: {people} people, {total} pictures -> {out}")
-        print(f"crowded exam: {len(list((exam / 'test' / 'query').glob('*.jpg')))} query, "
-              f"{len(list((exam / 'test' / 'gallery').glob('*.jpg')))} gallery pictures -> {exam}")
-    print(json.dumps(summary, indent=1))
+        mot20(None, None, args.mot20_per_person, args.min_height, args.min_visibility, True, labels_zip=args.labels)
 
 
 if __name__ == "__main__":

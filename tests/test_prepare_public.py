@@ -58,3 +58,32 @@ def test_mot20_pictures_from_the_video_zip(tmp_path):
     assert counts["people"] == 8 and counts["train"] == 24      # 4 videos x 2 people x 3 frames
     numbers = {int(p.name.split("_")[0]) for p in train.glob("*.jpg")}
     assert numbers == {20001, 20002, 25001, 25002, 30001, 30002, 35001, 35002}
+
+
+def test_stages_then_assemble(tmp_path, monkeypatch):
+    """part wildtrack + part mot20 (each with DONE) + assemble -> READY; an unfinished part is refused."""
+    from types import SimpleNamespace
+    (tmp_path / "w").mkdir()
+    (tmp_path / "m").mkdir()
+    test_wildtrack_people_split_by_identity(tmp_path / "w")
+    test_mot20_pictures_from_the_video_zip(tmp_path / "m")
+    zips = {"Wildtrack_dataset_full.zip": tmp_path / "w" / "Wildtrack_dataset_full.zip",
+            "MOT20.zip": tmp_path / "m" / "MOT20.zip"}
+    monkeypatch.setattr(prep, "download", lambda url, dest: zips[Path(dest).name])
+    args = SimpleNamespace(wildtrack_per_view=8, mot20_per_person=16, min_height=64, min_visibility=0.5, keep_zip=True)
+    prep.part("wildtrack", tmp_path / "parts" / "wildtrack", tmp_path, args)
+    prep.part("mot20", tmp_path / "parts" / "mot20", tmp_path, args)
+    plaza = tmp_path / "plaza"
+    for split in ("train", "val/query", "val/gallery", "test/query", "test/gallery"):
+        (plaza / split).mkdir(parents=True)
+    cv2.imwrite(str(plaza / "train" / "0001_c1s1_000001_00.jpg"), np.zeros((128, 64, 3), np.uint8))
+    (plaza / "dataset.json").write_text("{}", encoding="utf-8")
+    out, exam = tmp_path / "r3", tmp_path / "exam"
+    prep.assemble(plaza, [tmp_path / "parts" / "wildtrack", tmp_path / "parts" / "mot20"], out, exam)
+    assert (out / "READY").exists() and (exam / "test" / "query").exists()
+    people = {int(p.name.split("_")[0]) for p in (out / "train").glob("*.jpg")}
+    assert 1 in people and 10013 in people and 20001 in people and 10010 not in people   # exam people never trained
+    (tmp_path / "parts" / "mot20" / "DONE").unlink()
+    import pytest
+    with pytest.raises(SystemExit):
+        prep.assemble(plaza, [tmp_path / "parts" / "wildtrack", tmp_path / "parts" / "mot20"], out, exam)
