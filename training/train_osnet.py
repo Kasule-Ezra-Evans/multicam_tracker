@@ -16,6 +16,8 @@ What it does, in order:
   5. Saves a checkpoint after EVERY epoch (model, optimizer, schedule, epoch,
      best score, random state) to --out (put it on Google Drive). If the
      session dies, run the same command again: it resumes automatically.
+     With --checkpoint-every N it also saves every N batches inside an epoch
+     (for slow CPU runs: a disconnect then loses minutes, not a whole epoch).
   6. Only with --final-test: scores the TEST people once with the best epoch,
      and exports the best model to ONNX for the app.
 
@@ -38,6 +40,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import random
 import re
 import sys
@@ -118,6 +121,11 @@ def main():
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--max-batches", type=int, default=0, help="smoke test: stop each epoch early")
+    parser.add_argument("--checkpoint-every", type=int, default=0,
+                        help="also save every N batches inside an epoch (CPU runs); 0 = only after each epoch")
+    parser.add_argument("--progress-every", type=int, default=50, help="print a progress line every N batches")
+    parser.add_argument("--simulate-disconnect", type=int, default=0,
+                        help="test only: die abruptly after N batches of this run (checks resuming)")
     parser.add_argument("--final-test", action="store_true", help="score the TEST set once and export ONNX")
     args = parser.parse_args()
 
@@ -133,7 +141,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"device: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device == "cuda" else
-                                 "  (no GPU: fine for a smoke test only)"))
+                                 f"  (no GPU: slow, {torch.get_num_threads()} CPU threads)"))
 
     data = Path(args.data)
     train = read_split(data / "train")
@@ -171,6 +179,7 @@ def main():
                 self.by_person[person].append(i)
             self.p, self.k, self.rng = p, k, random.Random(seed)
             self.length = (len(items) // (p * k)) * p * k
+            self.skip = 0          # batches of this epoch already trained (resume inside an epoch)
 
         def __iter__(self):
             persons = list(self.by_person)
@@ -183,7 +192,8 @@ def main():
                     batch += (self.rng.sample(pool, self.k) if len(pool) >= self.k
                               else [self.rng.choice(pool) for _ in range(self.k)])
                 batches.append(batch)
-            return iter([i for b in batches for i in b])
+            skip, self.skip = self.skip, 0
+            return iter([i for b in batches[skip:] for i in b])
 
         def __len__(self):
             return max(1, self.length)
@@ -216,11 +226,27 @@ def main():
         state = torch.load(last, map_location=device, weights_only=False)
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
-        scaler.load_state_dict(state["scaler"])
+        if state.get("scaler") and scaler.is_enabled():
+            scaler.load_state_dict(state["scaler"])
         start_epoch, best, history = state["epoch"] + 1, state["best"], state["history"]
         random.setstate(state["python_rng"])
         torch.set_rng_state(state["torch_rng"].cpu())  # saved on the GPU device by map_location
         print(f"resumed after epoch {state['epoch']} (best so far: epoch {best['epoch']}, mAP {best['mAP']})")
+    partial, resume = out / "partial.pth", None
+    if partial.exists():
+        state = torch.load(partial, map_location=device, weights_only=False)
+        if state["epoch"] == start_epoch:     # saved inside the epoch that comes next
+            model.load_state_dict(state["model"])
+            optimizer.load_state_dict(state["optimizer"])
+            if state.get("scaler") and scaler.is_enabled():
+                scaler.load_state_dict(state["scaler"])
+            best, history = state["best"], state["history"]
+            random.setstate(state["python_rng"])
+            torch.set_rng_state(state["torch_rng"].cpu())
+            resume = state
+            print(f"resumed inside epoch {state['epoch']}: {state['batches']} batches were already done")
+        else:
+            partial.unlink()                  # older than the last finished epoch
 
     def features(items):
         loader = DataLoader(Pictures(items, test_tf), batch_size=128, num_workers=args.workers)
@@ -250,6 +276,13 @@ def main():
                    path.with_suffix(".tmp"))
         path.with_suffix(".tmp").replace(path)
 
+    def save_partial(epoch, batches, total, sampler_rng):
+        torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "scaler": scaler.state_dict(),
+                    "epoch": epoch, "batches": batches, "total": total, "sampler_rng": sampler_rng,
+                    "best": best, "history": history, "python_rng": random.getstate(),
+                    "torch_rng": torch.get_rng_state()}, partial.with_suffix(".tmp"))
+        partial.with_suffix(".tmp").replace(partial)
+
     if start_epoch == 1 and not history:
         before = score("val")
         history.append({"epoch": 0, "loss": None, "lr": 0, **{f"val_{k}": v for k, v in before.items()}})
@@ -259,8 +292,11 @@ def main():
                 "rank1": before["rank1"], "dprime": before["dprime"]}
         save(out / "best.pth", 0)
 
+    sampler = PK(train, args.p, args.k, args.seed)
+    per_epoch = max(1, sampler.length // (args.p * args.k))
     loader = DataLoader(Pictures(train, train_tf), batch_size=args.p * args.k,
-                        sampler=PK(train, args.p, args.k, args.seed), num_workers=args.workers, drop_last=True)
+                        sampler=sampler, num_workers=args.workers, drop_last=True)
+    done_here = 0
     for epoch in range(start_epoch, args.epochs + 1):
         for group in optimizer.param_groups:
             group["lr"] = lr_at(epoch - 1)
@@ -271,6 +307,13 @@ def main():
             parameter.requires_grad = learn is None or name.startswith(learn)
         model.train()
         started, total, batches = time.time(), 0.0, 0
+        sampler_rng = sampler.rng.getstate()          # this epoch's batch order, for a resume inside it
+        if resume is not None and resume["epoch"] == epoch:
+            sampler.rng.setstate(resume["sampler_rng"])
+            sampler_rng, sampler.skip = resume["sampler_rng"], resume["batches"]
+            total, batches = resume["total"], resume["batches"]
+            resume = None
+        first, tick = batches, time.time()
         for images, labels, _ in loader:
             images, labels = images.to(device), labels.to(device)
             with torch.autocast(device_type="cuda", enabled=device == "cuda"):
@@ -283,7 +326,7 @@ def main():
                 hardest_negative = (dist + same.float() * 4.0).min(dim=1).values    # closest picture of anyone else
                 triplet = F.relu(hardest_positive - hardest_negative + args.margin).mean()
                 loss = ce + triplet
-                if teacher is not None:
+                if teacher is not None and not frozen:   # frozen epochs: the backbone cannot drift
                     with torch.no_grad():
                         before = F.normalize(teacher(images).float(), dim=1)
                     loss = loss + args.distill * (1.0 - (feats * before).sum(dim=1)).mean()
@@ -293,6 +336,16 @@ def main():
             scaler.update()
             total += loss.item()
             batches += 1
+            if args.progress_every and batches % args.progress_every == 0:
+                each = (time.time() - tick) / max(1, batches - first)
+                print(f"  epoch {epoch}: batch {batches}/{per_epoch}, {each:.1f} s per batch, "
+                      f"about {each * (per_epoch - batches) / 60:.0f} min left in this epoch", flush=True)
+            if args.checkpoint_every and batches % args.checkpoint_every == 0 and batches < per_epoch:
+                save_partial(epoch, batches, total, sampler_rng)
+            done_here += 1
+            if args.simulate_disconnect and done_here >= args.simulate_disconnect:
+                print("simulated disconnect", flush=True)
+                os._exit(1)
             if args.max_batches and batches >= args.max_batches:
                 break
         val = score("val")
@@ -305,6 +358,8 @@ def main():
             best = {"mAP": val["mAP"], "epoch": epoch, "rank1": val["rank1"], "dprime": val["dprime"]}
             save(out / "best.pth", epoch)
         save(last, epoch)
+        if partial.exists():
+            partial.unlink()
         with open(out / "history.csv", "w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(history[-1].keys()))
             writer.writeheader()
