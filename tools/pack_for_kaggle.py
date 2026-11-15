@@ -17,7 +17,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CODE = ["training/train_osnet.py", "training/osnet/osnet.py", "training/osnet/osnet_ain.py",
+CODE = ["training/train_osnet.py", "training/export_osnet.py", "training/osnet/osnet.py", "training/osnet/osnet_ain.py",
         "training/prepare_public_crowds.py"]
 
 
