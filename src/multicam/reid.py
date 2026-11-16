@@ -60,6 +60,8 @@ class OsnetOnnxReID:
                                           swapRB=False)
         blob = cv2.dnn.blobFromImages(crops, scalefactor=1.0 / 255.0,
                                       size=(self.width, self.height), swapRB=True)
+        if self.input_format == "half_rgb":       # (x - 0.5) / 0.5, as CLIP-ReID / TransReID configs use
+            return (blob - 0.5) / 0.5
         blob -= IMAGENET_MEAN.reshape(1, 3, 1, 1)
         blob /= IMAGENET_STD.reshape(1, 3, 1, 1)
         return blob
@@ -265,6 +267,7 @@ def build_reid(entry, config, domain="person"):
     return OsnetOnnxReID(path, input_hw=tuple(size),
                          threads=config.get("reid_threads", config.get("threads", 0)),
                          device=config.get("device", "cpu"),
-                         precision=config.get("gpu_precision", "f16"),
+                         # a model can require full precision on the iGPU (SOLIDER's Swin crashes the f16 compiler)
+                         precision=entry.get("gpu_precision") or config.get("gpu_precision", "f16"),
                          input_format=entry.get("input_format", "imagenet_rgb"),
                          adapter=adapter_path(entry))

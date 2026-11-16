@@ -67,6 +67,7 @@ def main():
             model = build_reid(entry, {"device": args.device})
         else:
             model = OsnetOnnxReID(weights_path(entry), device=args.device,
+                                  precision=entry.get("gpu_precision", "f16"),
                                   input_format=entry.get("input_format", "imagenet_rgb"))
         results[name] = evaluate(*features(model, query), *features(model, gallery))
         r = results[name]

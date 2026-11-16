@@ -655,3 +655,55 @@ models:
       switch: 0.28
       margin: 0.072
       source: copied from person_reid_ensemble_r2 (not yet calibrated)
+  clip_reid_vitb16_market_imagenet_rgb:
+    name: clip_reid_vitb16_market_imagenet_rgb
+    type: reid
+    architecture: clip_vit_b16
+    backend: onnx
+    weights: models/reid/candidates/clip_reid/person_vit_clip_reid.onnx
+    input_format: imagenet_rgb
+    trained_on: Market-1501 (CLIP-ReID, Li et al. AAAI 2023; ONNX conversion from huggingface.co/occurra/person_vit_clip_reid)
+    licence: MIT (CLIP-ReID code); Market-1501 training data is research use
+    status: ready
+    params: 86000000
+    notes: 'Rejected candidate (Measurement 18): plaza val mAP 0.63 (imagenet_rgb) / 0.67 (half_rgb) vs 0.93 for
+      Intel 0277; WILDTRACK exam (half_rgb) Rank-1 0.375, mAP 0.157, d'' 0.77. Market-1501 does not carry over.'
+    domain: person
+    category: export_elsewhere
+    sha256: 40adc0a91093a7f1a79b7abd8deddddbe371f6bdd363c7c7dbeb464354b69884
+    size_mb: 344.9
+  clip_reid_vitb16_market_half_rgb:
+    name: clip_reid_vitb16_market_half_rgb
+    type: reid
+    architecture: clip_vit_b16
+    backend: onnx
+    weights: models/reid/candidates/clip_reid/person_vit_clip_reid.onnx
+    input_format: half_rgb
+    trained_on: Market-1501 (CLIP-ReID, Li et al. AAAI 2023; ONNX conversion from huggingface.co/occurra/person_vit_clip_reid)
+    licence: MIT (CLIP-ReID code); Market-1501 training data is research use
+    status: ready
+    params: 86000000
+    notes: 'Rejected candidate (Measurement 18): plaza val mAP 0.63 (imagenet_rgb) / 0.67 (half_rgb) vs 0.93 for
+      Intel 0277; WILDTRACK exam (half_rgb) Rank-1 0.375, mAP 0.157, d'' 0.77. Market-1501 does not carry over.'
+    domain: person
+    category: export_elsewhere
+    sha256: 40adc0a91093a7f1a79b7abd8deddddbe371f6bdd363c7c7dbeb464354b69884
+    size_mb: 344.9
+  solider_swin_small_msmt17:
+    name: solider_swin_small_msmt17
+    type: reid
+    architecture: swin_small (SOLIDER-REID, semantic weight 0.2)
+    backend: onnx
+    weights: models/reid/candidates/solider/solider_swin_small_msmt17.onnx
+    input_format: half_rgb
+    gpu_precision: f32   # the iGPU's f16 compiler crashes on this Swin model (divide by zero); f32 matches the CPU
+    trained_on: MSMT17 (SOLIDER, Chen et al. CVPR 2023; tinyvision/SOLIDER-REID weights; exported here)
+    licence: MIT (SOLIDER-REID code); MSMT17 training data is research / non-commercial use
+    status: ready
+    params: 49000000
+    notes: 'Candidate (stronger model family). 384x128 input, 768-d feature before the BN neck. Exported with
+      batch-size fixes to the Swin code (window reshape, semantic weight); ONNX matches PyTorch to 1e-5.'
+    domain: person
+    category: export_elsewhere
+    sha256: 1078ad26fb42b820cc62e6f95bfcb1f22b6d5f0e203de837c105d6e576f01891
+    size_mb: 201.0
