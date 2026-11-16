@@ -701,9 +701,42 @@ models:
     licence: MIT (SOLIDER-REID code); MSMT17 training data is research / non-commercial use
     status: ready
     params: 49000000
-    notes: 'Candidate (stronger model family). 384x128 input, 768-d feature before the BN neck. Exported with
-      batch-size fixes to the Swin code (window reshape, semantic weight); ONNX matches PyTorch to 1e-5.'
+    notes: 'Experiment, not adopted (Measurement 18). Best single model on plaza validation (mAP 0.977) but not
+      better than Intel 0277 in crowds (WILDTRACK mAP 0.349, MOT17 0.713). 384x128 input, 768-d feature; built
+      with tools/export_solider.py; ~107 ms per picture on the iGPU (f32 only).'
     domain: person
     category: export_elsewhere
     sha256: 1078ad26fb42b820cc62e6f95bfcb1f22b6d5f0e203de837c105d6e576f01891
     size_mb: 201.0
+  person_reid_ensemble_solider:
+    name: person_reid_ensemble_solider
+    type: reid
+    domain: person
+    architecture: ensemble
+    backend: ensemble
+    members: [person_reid_retail_0277, solider_swin_small_msmt17]
+    member_weights: [0.5, 0.5]   # how much each member counts (not a file)
+    trained_on: Intel 0277 (as is) + SOLIDER Swin-Small (MSMT17)
+    licence: Apache-2.0 (Intel 0277) + MIT code / MSMT17 data (research, non-commercial)
+    status: ready
+    params: null
+    notes: 'Experiment, not adopted (Measurement 18): plaza val 1.000 / 0.953 / 4.77, WILDTRACK 0.628 / 0.359 /
+      1.40, MOT17 0.912 / 0.830 / 3.61. Thresholds copied from the r2 ensemble.'
+    category: export_elsewhere
+    thresholds: {strict: 0.35, possible: 0.52, switch: 0.28, margin: 0.072, source: copied from person_reid_ensemble_r2 (not calibrated)}
+  person_reid_ensemble_r2_solider:
+    name: person_reid_ensemble_r2_solider
+    type: reid
+    domain: person
+    architecture: ensemble
+    backend: ensemble
+    members: [person_reid_retail_0277, osnet_ain_ours_r2, solider_swin_small_msmt17]
+    member_weights: [0.3333, 0.3333, 0.3334]   # how much each member counts (not a file)
+    trained_on: Intel 0277 (as is) + our round-2 OSNet-AIN (plaza) + SOLIDER Swin-Small (MSMT17)
+    licence: Apache-2.0 (Intel 0277) + MIT (OSNet) + MIT code / MSMT17 data (research, non-commercial)
+    status: ready
+    params: null
+    notes: 'Experiment, not adopted (Measurement 18): plaza val 1.000 / 0.992 / 5.13, WILDTRACK 0.598 / 0.356 /
+      1.40, MOT17 0.899 / 0.827 / 3.61; small gains, ~18x slower Re-ID. Thresholds copied from the r2 ensemble.'
+    category: export_elsewhere
+    thresholds: {strict: 0.35, possible: 0.52, switch: 0.28, margin: 0.072, source: copied from person_reid_ensemble_r2 (not calibrated)}

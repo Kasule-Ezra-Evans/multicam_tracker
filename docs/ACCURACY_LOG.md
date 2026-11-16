@@ -325,6 +325,54 @@ Engineering note: the ONNX export failed on Colab (`onnx` package not installed
 in the new Colab image); the scores were already saved. Both notebooks now
 install `onnx` first.
 
+### Measurement 18: stronger ready-made models (CLIP-ReID, SOLIDER); default unchanged (2026-11-16)
+
+After three rounds of fine-tuning the same small model, we tried stronger
+published models, without training them. Same tool and protocol as before
+(`tools/eval_reid_dataset.py`, flip-averaged, cross-camera only).
+
+**CLIP-ReID** (ViT-B/16, Market-1501; ONNX conversion from Hugging Face, MIT):
+plaza validation mAP 0.63 (ImageNet normalisation) / 0.67 (CLIP-style), WILDTRACK
+exam Rank-1 0.375, mAP 0.157, d′ 0.77. Trained on one small campus, it does not
+carry over to our cameras. **Rejected.**
+
+**SOLIDER Swin-Small** (MSMT17, published 0.77 mAP there; MIT code). Exported with
+`tools/export_solider.py` (four fixes to the 2021 code, two of them batch sizes
+baked into the graph; ONNX = PyTorch to 1e-5 at batch 1, 2 and 7). On the iGPU it
+must run in f32 (`gpu_precision: f32`): OpenVINO's f16 compiler crashes on it
+(divide by zero). iGPU f32 output = CPU output (cosine 0.9999998); about 107 ms
+per picture at batch 8 on the iGPU (Intel 0277: about 6 ms).
+
+| Rank-1 / mAP / d′ | Plaza validation (21 q.) | WILDTRACK exam (400 q.) | MOT17 exam (228 q.) |
+|---|---|---|---|
+| Intel 0277 | 0.905 / 0.932 / 4.56 | 0.610 / 0.336 / 1.34 | 0.904 / 0.816 / 3.50 |
+| SOLIDER alone | 1.000 / 0.977 / 4.22 | 0.580 / 0.349 / 1.27 | 0.803 / 0.713 / 3.11 |
+| **Ens. r2 (default)** | 1.000 / 0.980 / 5.00 | 0.598 / 0.343 / 1.37 | 0.895 / 0.816 / 3.54 |
+| Ens. 0277 + SOLIDER | 1.000 / 0.953 / 4.77 | **0.628 / 0.359** / 1.40 | **0.912 / 0.830** / 3.61 |
+| Ens. 0277 + r2 + SOLIDER | **1.000 / 0.992 / 5.13** | 0.598 / 0.356 / 1.40 | 0.899 / 0.827 / 3.61 |
+| (for comparison) Ens. r3 | 0.952 / 0.952 / 4.71 | 0.625 / 0.359 / **1.50** | 0.912 / 0.823 / **3.66** |
+
+What it says:
+- SOLIDER alone is excellent on our plaza without ever seeing it (mAP 0.977, the
+  best single model), but in crowds it is no better than Intel 0277.
+- The three-model ensemble is the only option that is at least as good as the
+  default on all three sets, but the crowd gains are small: +0.013 mAP and
+  +0.03 d′ on WILDTRACK (about 5 of 400 queries), +0.011 mAP on MOT17.
+- Crowd d′ is still about 1.4 against a target of 2.0. No model tried so far,
+  trained or ready-made, moves it by more than about 0.1.
+
+**Decision: the default stays `person_reid_ensemble_r2`; the new-site test was
+not spent.** The gain is too small to justify a slower app (SOLIDER adds about
+100 ms per picture on the iGPU) and another look at the test footage. The
+candidates stay in the registry as experiments (SOLIDER: research /
+non-commercial, MSMT17 data).
+
+Lesson: the crowd problem is not mainly the recogniser's capacity. In a crowd the
+pictures themselves are poor (people partly hidden, boxes cut). The next lever
+is what goes INTO the recogniser and how sightings are combined: picture
+quality and visibility, which body parts are visible, and time/position
+evidence.
+
 ### Measurement 17: round 3b (balanced batches) and a second crowded exam (MOT17); NOT adopted (2026-11-16)
 
 **Model.** `osnet_ain_ours_r3b`: round 3's data, but each batch has half its

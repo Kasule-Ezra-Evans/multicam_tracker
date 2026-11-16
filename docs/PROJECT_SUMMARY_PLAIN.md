@@ -112,9 +112,11 @@ We looked for stronger, freely available recognition models that need no trainin
 
 **CLIP-ReID** is a large model (*a vision transformer, about 86 million adjustable numbers*) trained on a small single-campus dataset (*Market-1501*). It did poorly on our cameras (plaza mAP about 0.65 against 0.98 for our default; crowded exam mAP 0.157). A model trained on one small campus does not carry over to our footage. **Rejected.**
 
-**SOLIDER** (*Swin-Small, about 49 million adjustable numbers, trained on the large MSMT17 dataset; MIT licence*) is published with a score of about 0.77 mAP on its own benchmark, against roughly 0.53 for our kind of model. Converting it to the format our app uses required running the authors' code, which the user approved. The authors' code dates from 2021, so it needed four small compatibility fixes, including two places where it had a fixed number of pictures per batch built in. After the fixes, the converted model gives the same answers as the original to five decimal places at every batch size. **Its scores on our exams:** *see the box below*.
+**SOLIDER** (*Swin-Small, about 49 million adjustable numbers, trained on the large MSMT17 dataset; MIT licence*) is published with a score of about 0.77 mAP on its own benchmark, against roughly 0.53 for our kind of model. Converting it to the format our app uses required running the authors' code, which the user approved. The authors' code dates from 2021, so it needed four small compatibility fixes, including two places where it had a fixed number of pictures per batch built in. After the fixes, the converted model gives the same answers as the original to five decimal places at every batch size. It also needed full-precision numbers on the laptop's graphics chip (*f32*), because the chip's faster, lighter mode crashed on it.
 
-> **SOLIDER results:** _(being measured)_
+**What SOLIDER showed.** On its own it is the best single model we have ever measured on our plaza (mAP 0.977), without ever having seen our footage. In crowds, though, it was no better than Intel 0277. Combined with Intel 0277 and our round-2 model (*a three-model ensemble*), it was at least as good as today's default on all three test sets, but the crowd gains were small: about 5 more correct answers out of 400 on WILDTRACK. It is also about 18 times slower per picture than Intel 0277. **Not adopted**, and we did not use up the new-site test on it.
+
+**The bigger lesson.** Every model we tried, trained or ready-made, small or large, ends up at about the same level in dense crowds (d′ around 1.4, against a target of 2.0). That tells us the main problem is not how clever the recogniser is, but **the quality of the pictures it receives**: in a crowd, people are partly hidden, and their boxes are cut off or include parts of other people. The next step is therefore to improve what goes into the recogniser, and how the system combines many sightings, rather than to swap the recogniser again.
 
 ---
 
@@ -131,7 +133,7 @@ We looked for stronger, freely available recognition models that need no trainin
 
 In short: **the system is now careful and honest**. When it joins two sightings it is almost always right, and it says "I'm not sure" instead of guessing. On ordinary footage it recognises people very well. Its remaining weakness is **finding people again in dense crowds and after longer gaps**, where it still misses too many matches.
 
-**Next steps.** Finish measuring the stronger SOLIDER model, and if it wins on the crowd exams without losing on our plaza, combine it with Intel 0277 and check it once on the new site. Keep the user's four-camera footage completely unused until there is a substantial result, then use it as a fresh exam. Later, look at speed for live use.
+**Next steps.** Work on the quality of what the recogniser sees in crowds: pick the least-hidden pictures of each person, notice when only part of a body is visible, and combine many sightings of a person more cleverly, together with the where-and-when evidence. Keep the user's four-camera footage completely unused until there is a substantial result, then use it as a fresh exam. Later, look at speed for live use.
 
 **A note on licences.** The app's default today uses Intel 0277 (*Apache-2.0*) and our own round-2 model (*MIT*), trained only on the public plaza footage. Every model trained on WILDTRACK, MOT20 or MSMT17, and SOLIDER itself, is for **research and non-commercial use only** unless the dataset owners agree otherwise.
 
