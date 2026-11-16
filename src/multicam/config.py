@@ -55,7 +55,7 @@ def deep_merge(base, override):
 MANAGED_KEYS = {"detector", "imgsz", "conf", "reid", "reid_input_size", "tracker", "match_threshold",
                 "threshold_experiment", "camera_geometry", "identity_merge", "identity_merge_threshold",
                 "possible_threshold", "switch_threshold", "margin_threshold", "min_track_frames",
-                "top_k_crops", "classes", "person_id_timing", "embeddings_per_id",
+                "top_k_crops", "crop_refresh", "refresh_crops", "refresh_interval", "classes", "person_id_timing", "embeddings_per_id",
                 # removed features (cars and plates)
                 "vehicle_reid", "vehicle_reid_input_size", "vehicle_match_threshold", "plate_detector",
                 "ocr", "car_linking", "plate_stage_enabled", "top_n_car_crops", "paddleocr_mode",

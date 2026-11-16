@@ -186,9 +186,52 @@ def apply_merges(run_dir, mapping, merges):
         writer.writerows(merges)
 
 
+def keep_last_descriptions(run_dir):
+    """One description per track: the LAST one written (crop_refresh writes a whole-life description
+    when a track ends, after the early one). Rewrites track_embeddings.csv, embeddings_index.csv and
+    embeddings.f32 consistently; returns how many older rows were dropped."""
+    run_dir = Path(run_dir)
+    path = run_dir / "track_embeddings.csv"
+    if not path.exists():
+        return 0
+    rows = _read(path)
+    last = {}
+    for i, r in enumerate(rows):
+        last[(r["track_key"], r.get("class", ""))] = i
+    keep = sorted(last.values())
+    dropped = len(rows) - len(keep)
+    if not dropped:
+        return 0
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows[i] for i in keep)
+    index_path, binary_path = run_dir / "embeddings_index.csv", run_dir / "embeddings.f32"
+    if index_path.exists() and binary_path.exists():
+        index = _read(index_path)
+        data = np.fromfile(binary_path, dtype=np.float32)
+        offsets, position = [], 0
+        for r in index:
+            offsets.append(position)
+            position += int(r["dim"])
+        last_index = {}
+        for i, r in enumerate(index):
+            last_index[(r["track_key"], r.get("class", ""))] = i
+        chosen = sorted(last_index.values())
+        with open(binary_path, "wb") as binary:
+            for i in chosen:
+                binary.write(data[offsets[i]:offsets[i] + int(index[i]["dim"])].tobytes())
+        with open(index_path, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(index[0].keys()))
+            writer.writeheader()
+            writer.writerows(index[i] for i in chosen)
+    return dropped
+
+
 def consolidate(run_dir, threshold=0.45, use_geometry=True, model=None):
     """Plan and apply the joins for a finished run; returns a small summary."""
     run_dir = Path(run_dir)
+    keep_last_descriptions(run_dir)
     geometry = None
     if use_geometry:
         manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))

@@ -56,6 +56,9 @@ reid: auto
 reid_input_size: [256, 128]   # height, width; the public Re-ID weights are trained at 256x128
 
 # ---- Evidence rules ----------------------------------------------------------
+crop_refresh: "off"        # on = keep pictures spread over a track's whole life and describe it again when it ends
+refresh_crops: 8           # pictures kept for that whole-life description
+refresh_interval: 0.4      # s between pictures offered to it (clean pictures only)
 top_k_crops: 5             # best clean pictures kept per track (averaged into one description)
 min_track_frames: 5        # processed frames before a track may be decided
 min_clean_crops: 2         # clean pictures needed for a confident decision (3 left most crowd tracks undecided)

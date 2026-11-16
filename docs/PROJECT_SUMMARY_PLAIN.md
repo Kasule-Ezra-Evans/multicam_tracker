@@ -135,7 +135,7 @@ In short: **the system is now careful and honest**. When it joins two sightings 
 
 **Next steps.** Work on the quality of what the recogniser sees in crowds: pick the least-hidden pictures of each person, notice when only part of a body is visible, and combine many sightings of a person more cleverly, together with the where-and-when evidence. Keep the user's four-camera footage completely unused until there is a substantial result, then use it as a fresh exam. Later, look at speed for live use.
 
-**A note on licences.** The app's default today uses Intel 0277 (*Apache-2.0*) and our own round-2 model (*MIT*), trained only on the public plaza footage. Every model trained on WILDTRACK, MOT20 or MSMT17, and SOLIDER itself, is for **research and non-commercial use only** unless the dataset owners agree otherwise.
+**A note on licences.** The app's default today uses Intel 0277 (*Apache-2.0*) and our own round-2 model (*MIT*), fine-tuned on the public plaza footage from public starting weights that were pre-trained on MSMT17 (a research dataset, so use outside research needs checking). The person detector, YOLO11, is *AGPL-3.0*. Every model trained on WILDTRACK, MOT20 or MSMT17, and SOLIDER itself, is for **research and non-commercial use only** unless the dataset owners agree otherwise.
 
 ---
 

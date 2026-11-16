@@ -108,7 +108,19 @@ class CropKeeper:
         if self.strategy == "first" and self.crops:
             return False
         score, sharp, size = self._score(crop, straightness)
-        if self.strategy != "all" and len(self.crops) >= self.top_k:
+        if self.strategy == "spread" and len(self.crops) >= self.top_k:
+            # Keep the pictures SPREAD over the track's lifetime: drop one of the two pictures closest
+            # in time (the less sharp one). Near-identical frames from one moment add little; views
+            # from different moments (angles, poses) separate people far better (Measurement 19).
+            items = self.crops + [{"timestamp": timestamp, "score": score, "new": True}]
+            order = sorted(range(len(items)), key=lambda i: items[i]["timestamp"])
+            gap, a, b = min((items[order[j + 1]]["timestamp"] - items[order[j]]["timestamp"], order[j], order[j + 1])
+                            for j in range(len(order) - 1))
+            drop = a if items[a]["score"] < items[b]["score"] else b
+            if items[drop].get("new"):
+                return False
+            worst = drop
+        elif self.strategy not in ("all", "spread") and len(self.crops) >= self.top_k:
             worst = min(range(len(self.crops)), key=lambda i: self.crops[i]["score"])
             if score <= self.crops[worst]["score"]:
                 return False  # rejected: the view is never copied

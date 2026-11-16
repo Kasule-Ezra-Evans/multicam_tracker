@@ -214,7 +214,7 @@ class ReidWorker:
         for job in jobs:
             job["queued_ms"] = (start_all - job["submitted"]) * 1000.0
             job["person_reid_ms"] = 0.0
-        person_jobs = [j for j in jobs if j["kind"] in ("person", "verify")]
+        person_jobs = [j for j in jobs if j["kind"] in ("person", "verify", "refresh")]
         if person_jobs:
             groups = [g for j in person_jobs for g in j["groups"]]
             start = time.perf_counter()
@@ -528,6 +528,10 @@ class Pipeline:
             "keeper": CropKeeper(strategy, top_k, self.config.get("crop_score_weights")),
             # pictures with someone overlapping: used only if no clean picture ever comes
             "fallback": CropKeeper(strategy, 2, self.config.get("crop_score_weights")),
+            # crop_refresh: pictures spread over the track's whole life, described again when it ends
+            "life": (CropKeeper("spread", int(self.config.get("refresh_crops", 8)),
+                                self.config.get("crop_score_weights")) if self._refresh_on() else None),
+            "last_life": float("-inf"),
             "clean_crops": 0, "max_height": 0.0,
             "frames_seen": 0, "first_time": item["global_timestamp"],
             "last_time": item["global_timestamp"], "first_frame": item["frame_index"],
@@ -548,6 +552,18 @@ class Pipeline:
             scale = 220.0 / height
             crop = cv2.resize(crop, (max(1, int(crop.shape[1] * scale)), 220))
         self.logger.save_image(self.run_dir / "thumbs" / f"{track['track_key'].replace(':', '_')}.jpg", crop)
+
+    def _refresh_on(self):
+        setting = self.config.get("crop_refresh", "off")
+        return setting not in (None, False) and str(setting).strip().lower() not in ("off", "false", "no", "0", "")
+
+    def _submit_refresh(self, tracks, camera_id, now):
+        """Describe ended tracks again from pictures spread over their whole life (crop_refresh)."""
+        tracks = [t for t in tracks if t.get("life") is not None and len(t["life"].crops) >= 2]
+        if tracks:
+            self._submit_job({"kind": "refresh", "tracks": tracks,
+                              "groups": [[c["crop"] for c in t["life"].crops] for t in tracks],
+                              "camera": camera_id, "now": now})
 
     def _needs_crops(self, track):
         """Tracks stop collecting crops once their identity is decided."""
@@ -641,6 +657,8 @@ class Pipeline:
             })
             if job["kind"] == "person":
                 self._apply_person_job(job)
+            elif job["kind"] == "refresh":
+                self._apply_refresh_job(job)
             else:
                 self._apply_verify_job(job)
 
@@ -684,6 +702,16 @@ class Pipeline:
             self.logger.log_embedding(track["track_key"], track["camera"], "person",
                                       track["last_time"], result["global_id"], None, embedding)
 
+    def _apply_refresh_job(self, job):
+        """Store the whole-life description of ended tracks. It replaces the early one after the run
+        (identity joining and search use the LAST description written for each track)."""
+        for track, embedding in zip(job["tracks"], job.get("embeddings") or []):
+            if embedding is None or track["global_id"] is None:
+                continue
+            track["embedding"] = embedding
+            self.logger.log_embedding(track["track_key"], track["camera"], "person",
+                                      track["last_time"], track["global_id"], None, embedding)
+
     def _apply_verify_job(self, job):
         """In-camera swap check for a selected person's track.
 
@@ -715,6 +743,11 @@ class Pipeline:
 
     def _merge_identities(self):
         """Join identities that are clearly one person, now that the run is over (consolidate.py)."""
+        try:  # one description per track (the whole-life one when crop_refresh wrote one)
+            from .consolidate import keep_last_descriptions
+            keep_last_descriptions(self.run_dir)
+        except Exception:
+            pass
         setting = self.config.get("identity_merge", "on")
         if setting in (None, False) or str(setting).strip().lower() in ("off", "false", "no", "0", ""):
             return None
@@ -1068,6 +1101,13 @@ class Pipeline:
                         elif not track["finalized"]:
                             track.setdefault("hist", []).append((round(now, 3), box))
                     height = det["box"][3] - det["box"][1]
+                    if (clean and track.get("life") is not None
+                            and now - track["last_life"] >= float(config.get("refresh_interval", 0.4))):
+                        track["last_life"] = now
+                        life_crop = crop_box(frame, det["box"], copy=False)
+                        if crop_preprocess:
+                            life_crop, _ = apply_preprocessing(life_crop, config.get("preprocessing"))
+                        track["life"].offer(life_crop, item["frame_index"], now, det["box"])
                     if self._needs_crops(track):
                         crop = crop_box(frame, det["box"], copy=False)
                         if crop_preprocess:
@@ -1131,6 +1171,7 @@ class Pipeline:
                 for track in tracks.values():
                     track["ended"] = True
                 self._submit_persons(persons, camera_id, final_now)
+                self._submit_refresh(list(tracks.values()), camera_id, final_now)
             self._apply_due(flush=True)
             self.reid_worker.close()
             for camera_id, tracks in self.active.items():
@@ -1299,6 +1340,7 @@ class Pipeline:
         for track in ended:
             track["ended"] = True
         self._submit_persons(newly_stable + ended_persons, camera_id, now)
+        self._submit_refresh(ended, camera_id, now)
         for track in ended:
             if track["global_id"] is not None:
                 self.person_gallery.set_active(track["global_id"], camera_id, False)
