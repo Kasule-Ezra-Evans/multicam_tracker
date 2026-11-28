@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pipeline, Metrics and Optimization - Kasule Ezra Evans</title>
+<style>
+@font-face { font-family: Inter; src: url("file:///c:/Users/who/Documents/Qoder/2026-11-09/215b0ff6/multicam_tracker/web/static/fonts/inter-latin.woff2"); font-weight: 400 700; }
+@font-face { font-family: Fraunces; src: url("file:///c:/Users/who/Documents/Qoder/2026-11-09/215b0ff6/multicam_tracker/web/static/fonts/fraunces-latin.woff2"); font-weight: 500 600; }
+@page { size: A4; margin: 10mm 13mm 8mm; }
+* { box-sizing: border-box; }
+body { font-family: Inter, Arial, sans-serif; color: #2D1E17; font-size: 8.8pt; line-height: 1.36; margin: 0; background: #fff; }
+.top { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; }
+h1 { font-family: Fraunces, Georgia, serif; font-size: 19pt; line-height: 1.12; font-weight: 600; margin: 2px 0 0; }
+.eyebrow { font-size: 6.9pt; letter-spacing: .09em; text-transform: uppercase; color: #8A5C3C; font-weight: 600; }
+.who { background: #F3E6D3; border-radius: 7px; padding: 5px 10px; font-size: 8.8pt; line-height: 1.3; text-align: right; white-space: nowrap; }
+.who b { display: block; }
+h2 { font-family: Fraunces, Georgia, serif; font-size: 11.8pt; line-height: 1.2; font-weight: 600; margin: 11px 0 5px; padding-bottom: 2px; border-bottom: 1.3px solid #A3704C; }
+h3 { font-size: 9.2pt; line-height: 1.25; margin: 0 0 2px; }
+p { margin: 0 0 3px; }
+.figure { border: 1px solid #EDE7DE; border-radius: 8px; padding: 5px 6px 3px; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+th { background: #F4EFE7; text-align: left; font-size: 7.9pt; line-height: 1.2; padding: 3.5px 5px; border-bottom: 1px solid #D9CFC3; }
+td { font-size: 8.35pt; line-height: 1.27; padding: 3.5px 5px; border-bottom: 1px solid #EDE7DE; vertical-align: top; }
+td:first-child { font-weight: 600; }
+.now { font-family: Fraunces, Georgia, serif; font-size: 9.6pt; line-height: 1.05; font-weight: 600; color: #8A5C3C; text-align: right; white-space: nowrap; }
+.r { text-align: right; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 14px; margin-top: 8px; }
+ul { margin: 0; padding-left: 12px; } li { margin: 0 0 1px; }
+.note { color: #6F655D; font-size: 7.2pt; line-height: 1.25; margin: 4px 1px 0; }
+svg { display: block; } svg text { font-family: Inter, Arial, sans-serif; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div><div class="eyebrow">Multicam Tracker &middot; 18 November 2026</div><h1>Pipeline, metrics and optimization</h1></div>
+  <div class="who"><b>Kasule Ezra Evans</b>S24B2/036</div>
+</div>
+
+<h2>1. Pipeline</h2>
+<div class="figure">
+<svg viewBox="0 0 760 266" width="100%" role="img" aria-label="Seven-step pipeline from input video to evidence video">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8A5C3C"/></marker></defs>
+  <rect x="6" y="36" width="114" height="74" rx="9" fill="#fff" stroke="#8A5C3C" stroke-width="1.5"/>
+  <text x="63" y="56" font-size="10.5" font-weight="700" fill="#8A5C3C" text-anchor="middle">1 &#183; INPUT</text>
+  <text x="63" y="76" font-size="12.5" font-weight="700" text-anchor="middle">Input video</text>
+  <text x="63" y="93" font-size="10.5" fill="#6F655D" text-anchor="middle">via URL</text>
+  <line x1="120" y1="73" x2="147" y2="73" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <rect x="150" y="3" width="604" height="118" rx="11" fill="#FBF9F4" stroke="#C9B39E" stroke-width="1.4"/>
+  <text x="165" y="22" font-size="11.5" font-weight="700" fill="#8A5C3C">WITHIN ONE CAMERA</text>
+  <text x="306" y="22" font-size="10.5" fill="#6F655D">find the person and keep hold of them</text>
+  <g text-anchor="middle">
+    <rect x="164" y="31" width="178" height="80" rx="8" fill="#fff" stroke="#D9CFC3" stroke-width="1.2"/>
+    <text x="253" y="48" font-size="10.5" font-weight="700" fill="#8A5C3C">2 &#183; SELECT</text>
+    <text x="253" y="66" font-size="12" font-weight="600">Person of interest</text>
+    <text x="253" y="83" font-size="10.5" fill="#6F655D">select the person</text>
+    <text x="253" y="97" font-size="10.5" fill="#6F655D">from the video</text>
+    <rect x="363" y="31" width="178" height="80" rx="8" fill="#fff" stroke="#D9CFC3" stroke-width="1.2"/>
+    <text x="452" y="48" font-size="10.5" font-weight="700" fill="#8A5C3C">3 &#183; SPOT</text>
+    <text x="452" y="66" font-size="12" font-weight="600">Spot the person</text>
+    <text x="452" y="83" font-size="10.5" fill="#6F655D">YOLO11m</text>
+    <text x="452" y="97" font-size="10.5" fill="#6F655D">960 px input</text>
+    <rect x="562" y="31" width="178" height="80" rx="8" fill="#fff" stroke="#D9CFC3" stroke-width="1.2"/>
+    <text x="651" y="48" font-size="10.5" font-weight="700" fill="#8A5C3C">4 &#183; FOLLOW</text>
+    <text x="651" y="66" font-size="12" font-weight="600">Temporary tag</text>
+    <text x="651" y="83" font-size="10.5" fill="#6F655D">ByteTrack keeps the tag on</text>
+    <text x="651" y="97" font-size="10.5" fill="#6F655D">the person as they move</text>
+  </g>
+  <line x1="342" y1="71" x2="361" y2="71" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <line x1="541" y1="71" x2="560" y2="71" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <path d="M651,111 L651,132 L132,132 L132,144" fill="none" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <rect x="6" y="146" width="502" height="116" rx="11" fill="#FBF9F4" stroke="#C9B39E" stroke-width="1.4"/>
+  <text x="21" y="165" font-size="11.5" font-weight="700" fill="#8A5C3C">ACROSS CAMERAS</text>
+  <text x="145" y="165" font-size="10.5" fill="#6F655D">recognise the same person elsewhere</text>
+  <g text-anchor="middle">
+    <rect x="20" y="174" width="220" height="78" rx="8" fill="#fff" stroke="#D9CFC3" stroke-width="1.2"/>
+    <text x="130" y="190" font-size="10.5" font-weight="700" fill="#8A5C3C">5 &#183; CHOOSE</text>
+    <text x="130" y="208" font-size="12" font-weight="600">Clearest picture</text>
+    <text x="130" y="225" font-size="10.5" fill="#6F655D">generates the embedding:</text>
+    <text x="130" y="239" font-size="10.5" fill="#6F655D">the appearance fingerprint</text>
+    <rect x="274" y="174" width="220" height="78" rx="8" fill="#fff" stroke="#8A5C3C" stroke-width="1.8"/>
+    <text x="384" y="190" font-size="10.5" font-weight="700" fill="#8A5C3C">6 &#183; MATCH</text>
+    <text x="384" y="208" font-size="12" font-weight="600">Cross-camera tracking</text>
+    <text x="384" y="225" font-size="10.5" fill="#6F655D">OSNet-AIN compares</text>
+    <text x="384" y="239" font-size="10.5" fill="#6F655D">appearance fingerprints</text>
+    <rect x="546" y="160" width="208" height="102" rx="9" fill="#F3E6D3" stroke="#8A5C3C" stroke-width="1.5"/>
+    <text x="650" y="179" font-size="10.5" font-weight="700" fill="#8A5C3C">7 &#183; SHOW</text>
+    <text x="650" y="198" font-size="12.5" font-weight="700">Show the evidence</text>
+    <text x="650" y="216" font-size="10.5" fill="#4A3D35">a video of clips from the</text>
+    <text x="650" y="230" font-size="10.5" fill="#4A3D35">cameras where the person</text>
+    <text x="650" y="244" font-size="10.5" fill="#4A3D35">of interest was identified</text>
+  </g>
+  <line x1="240" y1="213" x2="272" y2="213" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <line x1="494" y1="213" x2="544" y2="213" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+</svg>
+</div>
+
+<h2>2. Performance metrics</h2>
+<table>
+  <colgroup><col style="width:14%"><col style="width:75%"><col style="width:11%"></colgroup>
+  <tr><th>Metric</th><th>Why it is used</th><th class="r">Current</th></tr>
+  <tr><td>Precision</td><td>How often the model is right when it classifies two individuals from two cameras as the same person.</td><td class="now">100%</td></tr>
+  <tr><td>Recall</td><td>How much of a person's journey is recovered from the uploaded footage.</td><td class="now">67%</td></tr>
+  <tr><td>mAP</td><td>Whether the model ranks all true matches of an individual at the very top of its guesses.</td><td class="now">0.816</td></tr>
+  <tr><td>Rank-1</td><td>Whether the recogniser's first guess is the right individual.</td><td class="now">0.895</td></tr>
+  <tr><td>d-prime (d&prime;)</td><td>How clearly the same person and different people are separated.</td><td class="now">3.54</td></tr>
+  <tr><td>Speed</td><td>How quickly the analysis runs on a laptop, in frames processed per second (FPS).</td><td class="now">7 FPS</td></tr>
+</table>
+<p class="note">Precision and recall: new-site test, 9 real cross-camera links. mAP, Rank-1 and d&prime;: MOT17 test. Speed: 7-camera benchmark.</p>
+
+<h2>3. Proof of optimization</h2>
+<table>
+  <colgroup><col style="width:52%"><col style="width:30%"><col style="width:18%"></colgroup>
+  <tr><th>Overall journey: 7 cameras &times; 35 minutes</th><th>Analysis time</th><th class="r">Frames per second</th></tr>
+  <tr><td>Start: small detector, work largely one step at a time</td><td>4.06 hours (measured)</td><td class="now">5.03</td></tr>
+  <tr><td>Today: accurate detector and stronger recognition</td><td>About 2.8 hours (estimate)</td><td class="now">7.37</td></tr>
+</table>
+
+<div class="grid">
+  <div>
+    <h3>Each kind of work got its own lane</h3>
+    <ul>
+      <li>Each camera got its own video reader.</li>
+      <li>Recognition moved to a background worker that handles many people in one batch.</li>
+      <li>Saving results moved to a separate background writer.</li>
+      <li>Cameras showing an empty, unchanging scene skip the detector.</li>
+      <li>Once someone is identified, the system stops collecting pictures of them.</li>
+    </ul>
+  </div>
+  <div>
+    <h3>Integrated GPU used as well as the CPU</h3>
+    <table>
+      <colgroup><col style="width:56%"><col style="width:22%"><col style="width:22%"></colgroup>
+      <tr><th>Job</th><th>CPU</th><th>iGPU</th></tr>
+      <tr><td>Small detector, per picture</td><td>37 ms</td><td><b>7.2 ms</b></td></tr>
+      <tr><td>Recognising 8 pictures</td><td>49 ms</td><td><b>17 ms</b></td></tr>
+    </table>
+  </div>
+  <div>
+    <h3>YOLO11n changed to YOLO11m</h3>
+    <p><b>Why:</b> the small version was fast but missed too many people.</p>
+    <table>
+      <colgroup><col style="width:52%"><col style="width:24%"><col style="width:24%"></colgroup>
+      <tr><th>Measure</th><th>YOLO11n, 640</th><th>YOLO11m, 960</th></tr>
+      <tr><td>Recognisable people found</td><td>65.5%</td><td><b>94.2%</b></td></tr>
+      <tr><td>Recall</td><td>52.8%</td><td><b>88.0%</b></td></tr>
+      <tr><td>Precision</td><td>97.5%</td><td>92.7%</td></tr>
+      <tr><td>Time per frame</td><td>27 ms</td><td>142 ms</td></tr>
+    </table>
+    <p style="margin-top:3px"><b>Gained:</b> far fewer missed people. <b>Cost:</b> detection takes about 5&times; longer per frame, and precision fell slightly.</p>
+  </div>
+  <div>
+    <h3>Video decoding optimized</h3>
+    <p>Decoding moved to the laptop's built-in video hardware, the part of the graphics chip designed specifically for decoding video.</p>
+    <table>
+      <colgroup><col style="width:36%"><col style="width:18%"><col style="width:20%"><col style="width:26%"></colgroup>
+      <tr><th>Measurement</th><th>CPU</th><th>Video hardware</th><th>Improvement</th></tr>
+      <tr><td>Decode one 1080p picture</td><td>22 ms</td><td><b>2.7 ms</b></td><td>About 8&times; faster</td></tr>
+      <tr><td>Approx. work for 1 s of video, 7 cameras</td><td>9.2 s</td><td><b>1.1 s</b></td><td>About 8&times; less</td></tr>
+    </table>
+  </div>
+</div>
+<p class="note">YOLO scores compare each detector with a larger reference model on 140 frames.</p>
+</body>
+</html>

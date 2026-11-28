@@ -61,6 +61,7 @@ refresh_crops: 8           # pictures kept for that whole-life description
 refresh_interval: 0.4      # s between pictures offered to it (clean pictures only)
 top_k_crops: 5             # best clean pictures kept per track (averaged into one description)
 min_track_frames: 5        # processed frames before a track may be decided
+min_track_seconds: 0       # s a person must be watched before an early decision (0 = as soon as min_track_frames)
 min_clean_crops: 2         # clean pictures needed for a confident decision (3 left most crowd tracks undecided)
 reid_min_height: 100       # px; smaller people cannot be recognised reliably -> never a strong link
 crop_overlap: 0.2          # share of a person's box covered by someone else above which a picture is not "clean"

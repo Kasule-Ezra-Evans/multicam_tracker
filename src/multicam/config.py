@@ -54,7 +54,7 @@ def deep_merge(base, override):
 # the accuracy work. Command-line overrides can still set them for experiments.
 MANAGED_KEYS = {"detector", "imgsz", "conf", "reid", "reid_input_size", "tracker", "match_threshold",
                 "threshold_experiment", "camera_geometry", "identity_merge", "identity_merge_threshold",
-                "possible_threshold", "switch_threshold", "margin_threshold", "min_track_frames",
+                "possible_threshold", "switch_threshold", "margin_threshold", "min_track_frames", "min_track_seconds",
                 "top_k_crops", "crop_refresh", "refresh_crops", "refresh_interval", "classes", "person_id_timing", "embeddings_per_id",
                 # removed features (cars and plates)
                 "vehicle_reid", "vehicle_reid_input_size", "vehicle_match_threshold", "plate_detector",

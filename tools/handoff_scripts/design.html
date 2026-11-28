@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>System Design Report</title>
+<style>
+@font-face { font-family: Inter; src: url("file:///c:/Users/who/Documents/Qoder/2026-11-09/215b0ff6/multicam_tracker/web/static/fonts/inter-latin.woff2"); font-weight: 400 700; }
+@font-face { font-family: Fraunces; src: url("file:///c:/Users/who/Documents/Qoder/2026-11-09/215b0ff6/multicam_tracker/web/static/fonts/fraunces-latin.woff2"); font-weight: 500 600; }
+@font-face { font-family: Inconsolata; src: url("file:///c:/Users/who/Documents/Qoder/2026-11-09/215b0ff6/multicam_tracker/web/static/fonts/inconsolata-2.woff2"); }
+@page { size: A4; margin: 14mm 14mm 16mm; }
+* { box-sizing: border-box; }
+body { font-family: Inter, Arial, sans-serif; color: #2D1E17; font-size: 9.6pt; line-height: 1.48; margin: 0; background: #fff; }
+h1 { font-family: Fraunces, Georgia, serif; font-size: 24pt; margin: 0; }
+h2 { font-family: Fraunces, Georgia, serif; font-size: 14.5pt; margin: 16px 0 6px; padding-bottom: 3px; border-bottom: 1.5px solid #A3704C; break-after: avoid; }
+h3 { font-size: 10pt; margin: 10px 0 3px; break-after: avoid; }
+p { margin: 4px 0 6px; }
+.sub { color: #6F655D; margin-top: 4px; }
+.eyebrow { font-size: 8pt; letter-spacing: .1em; text-transform: uppercase; color: #8A5C3C; font-weight: 600; }
+table { width: 100%; border-collapse: collapse; margin: 4px 0 8px; table-layout: fixed; }
+tr { break-inside: avoid; }
+th { background: #F4EFE7; text-align: left; font-size: 8.4pt; padding: 5px 6px; border-bottom: 1px solid #D9CFC3; vertical-align: bottom; }
+td { font-size: 8.6pt; padding: 5px 6px; border-bottom: 1px solid #EDE7DE; vertical-align: top; }
+.mono { font-family: Inconsolata, monospace; }
+ul, ol { margin: 3px 0 6px; padding-left: 18px; }
+li { margin: 2px 0; }
+.note { color: #6F655D; font-size: 8.4pt; }
+.callout { background: #F3E6D3; border-radius: 8px; padding: 9px 12px; margin: 7px 0; break-inside: avoid; }
+.plain { background: #EEF3EA; border-left: 3px solid #6E8B5E; border-radius: 4px; padding: 6px 10px; margin: 5px 0 8px; break-inside: avoid; }
+.plain::before { content: "In plain words: "; font-weight: 700; color: #4F6B40; }
+.figure { border: 1px solid #EDE7DE; border-radius: 10px; padding: 10px 10px 6px; margin: 8px 0; break-inside: avoid; }
+.figure .cap { font-size: 8.4pt; color: #6F655D; margin: 4px 2px 0; }
+.pb { break-before: page; }
+svg text { font-family: Inter, Arial, sans-serif; }
+</style>
+</head>
+<body>
+
+<p class="eyebrow">Multicam Tracker · system design and model selection · 13 November 2026</p>
+<h1>How the system is designed, and why</h1>
+<p class="sub">The models I chose and the evidence behind them, the high-level and low-level design, the bottlenecks we met and how each was overcome, and the decisions that shaped the project. Plain words first, with the technical term alongside.</p>
+
+<div class="callout"><b>In one sentence:</b> first we made the app fast, then we made it right, then we made it measurable and our own. Every choice was made by measuring on our own footage, and every measurement is recorded.</div>
+
+<h2>1. The journey in four phases</h2>
+<table>
+<tr><th style="width:15%">Phase</th><th style="width:22%">What the app was like</th><th style="width:28%">Bottleneck (what held it back)</th><th>What we did</th></tr>
+<tr><td><b>1. Working baseline</b></td><td>Detect, track and match people (and cars) across 7 videos; click a person to follow them</td><td>Slow: every step waited for the previous one, all on the processor (CPU)</td><td>A complete working system with a browser interface</td></tr>
+<tr><td><b>2. Speed</b></td><td>Same features</td><td><b>Video decoding</b> and a <b>serial loop</b> (one step at a time)</td><td>Parallel stages, and the laptop's graphics chip (iGPU). 7 cameras × 30 s: <b>246.9 s → 30.0 s</b> (about 8× faster)</td></tr>
+<tr><td><b>3. Accuracy</b> (12 Nov)</td><td>Fast, but a man's ID #2 jumped onto a woman</td><td>Small models chosen for speed, guessed decision lines, crowds causing swaps</td><td>The strongest models a laptop runs comfortably, measured thresholds, safety rules</td></tr>
+<tr><td><b>4. Own data and training</b> (13 Nov)</td><td>Accurate, but no way to <i>prove</i> how accurate</td><td>No answer key; no data of our own to learn from</td><td>The "same person?" exercise, our own dataset, honest testing, GPU training</td></tr>
+</table>
+
+<h2>2. High-level design (HLD)</h2>
+<div class="figure">
+<svg viewBox="0 0 760 575" width="100%" role="img" aria-label="High-level design of the multi-camera tracker">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8A5C3C"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6E8B5E"/></marker>
+  </defs>
+  <!-- pipeline container -->
+  <rect x="150" y="18" width="455" height="170" rx="12" fill="#FBF9F4" stroke="#C9B39E" stroke-width="1.5"/>
+  <text x="165" y="40" font-size="12" font-weight="700" fill="#8A5C3C">ANALYSIS PIPELINE</text>
+  <text x="300" y="40" font-size="10.5" fill="#6F655D">runs locally on the laptop · no internet</text>
+  <!-- source -->
+  <rect x="14" y="62" width="112" height="84" rx="10" fill="#fff" stroke="#8A5C3C" stroke-width="1.5"/>
+  <text x="70" y="90" font-size="12" font-weight="700" text-anchor="middle">7 camera</text>
+  <text x="70" y="105" font-size="12" font-weight="700" text-anchor="middle">videos</text>
+  <text x="70" y="124" font-size="9.5" fill="#6F655D" text-anchor="middle">overlapping views</text>
+  <text x="70" y="137" font-size="9.5" fill="#6F655D" text-anchor="middle">of one plaza</text>
+  <line x1="126" y1="104" x2="163" y2="104" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <!-- stages -->
+  <g>
+    <rect x="166" y="56" width="96" height="98" rx="9" fill="#fff" stroke="#D9CFC3" stroke-width="1.3"/>
+    <text x="214" y="76" font-size="10" font-weight="700" fill="#8A5C3C" text-anchor="middle">1 · READ</text>
+    <text x="214" y="96" font-size="10.5" font-weight="600" text-anchor="middle">Decode video</text>
+    <text x="214" y="114" font-size="9" fill="#6F655D" text-anchor="middle">hardware decoder</text>
+    <text x="214" y="127" font-size="9" fill="#6F655D" text-anchor="middle">on the iGPU,</text>
+    <text x="214" y="140" font-size="9" fill="#6F655D" text-anchor="middle">keyframes only</text>
+  </g>
+  <line x1="262" y1="104" x2="274" y2="104" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <g>
+    <rect x="276" y="56" width="96" height="98" rx="9" fill="#fff" stroke="#D9CFC3" stroke-width="1.3"/>
+    <text x="324" y="76" font-size="10" font-weight="700" fill="#8A5C3C" text-anchor="middle">2 · FIND</text>
+    <text x="324" y="96" font-size="10.5" font-weight="600" text-anchor="middle">Detector</text>
+    <text x="324" y="114" font-size="9" fill="#6F655D" text-anchor="middle">YOLO11m @ 960 px</text>
+    <text x="324" y="127" font-size="9" fill="#6F655D" text-anchor="middle">a box around</text>
+    <text x="324" y="140" font-size="9" fill="#6F655D" text-anchor="middle">every person</text>
+  </g>
+  <line x1="372" y1="104" x2="384" y2="104" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <g>
+    <rect x="386" y="56" width="96" height="98" rx="9" fill="#fff" stroke="#D9CFC3" stroke-width="1.3"/>
+    <text x="434" y="76" font-size="10" font-weight="700" fill="#8A5C3C" text-anchor="middle">3 · FOLLOW</text>
+    <text x="434" y="96" font-size="10.5" font-weight="600" text-anchor="middle">Tracker</text>
+    <text x="434" y="114" font-size="9" fill="#6F655D" text-anchor="middle">ByteTrack within</text>
+    <text x="434" y="127" font-size="9" fill="#6F655D" text-anchor="middle">each camera, plus</text>
+    <text x="434" y="140" font-size="9" fill="#6F655D" text-anchor="middle">a swap check</text>
+  </g>
+  <line x1="482" y1="104" x2="494" y2="104" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <g>
+    <rect x="496" y="56" width="96" height="98" rx="9" fill="#fff" stroke="#8A5C3C" stroke-width="1.6"/>
+    <text x="544" y="76" font-size="10" font-weight="700" fill="#8A5C3C" text-anchor="middle">4 · RECOGNISE</text>
+    <text x="544" y="96" font-size="10.5" font-weight="600" text-anchor="middle">Re-ID + rules</text>
+    <text x="544" y="114" font-size="9" fill="#6F655D" text-anchor="middle">Intel 0277, anchors,</text>
+    <text x="544" y="127" font-size="9" fill="#6F655D" text-anchor="middle">strong / possible /</text>
+    <text x="544" y="140" font-size="9" fill="#6F655D" text-anchor="middle">new levels</text>
+  </g>
+  <text x="378" y="176" font-size="9.5" fill="#6F655D" text-anchor="middle">CPU + Intel integrated GPU · OpenVINO / ONNX Runtime · each model placed on its fastest chip</text>
+  <!-- registry -->
+  <rect x="628" y="56" width="118" height="98" rx="10" fill="#fff" stroke="#8A5C3C" stroke-width="1.5"/>
+  <text x="687" y="80" font-size="11.5" font-weight="700" text-anchor="middle">Model</text>
+  <text x="687" y="95" font-size="11.5" font-weight="700" text-anchor="middle">registry</text>
+  <text x="687" y="114" font-size="9" fill="#6F655D" text-anchor="middle">each model with its</text>
+  <text x="687" y="127" font-size="9" fill="#6F655D" text-anchor="middle">source, licence and</text>
+  <text x="687" y="140" font-size="9" fill="#6F655D" text-anchor="middle">measured thresholds</text>
+  <line x1="628" y1="104" x2="594" y2="104" stroke="#8A5C3C" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#ar)"/>
+  <!-- storage -->
+    <rect x="150" y="216" width="200" height="74" rx="10" fill="#fff" stroke="#D9CFC3" stroke-width="1.4"/>
+  <text x="250" y="240" font-size="11.5" font-weight="700" text-anchor="middle">Results store</text>
+  <text x="250" y="258" font-size="9.5" fill="#6F655D" text-anchor="middle">who was where, when, and how sure</text>
+  <text x="250" y="273" font-size="9.5" fill="#6F655D" text-anchor="middle">CSV files + per-run SQLite index</text>
+  <path d="M378 188 V200 H250 V214" fill="none" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <!-- web app -->
+  <line x1="350" y1="253" x2="388" y2="253" stroke="#8A5C3C" stroke-width="2" marker-end="url(#ar)"/>
+  <rect x="390" y="216" width="356" height="104" rx="10" fill="#F3E9DF" stroke="#8A5C3C" stroke-width="1.5"/>
+  <text x="568" y="240" font-size="11.5" font-weight="700" text-anchor="middle">Web app · FastAPI server + browser</text>
+  <text x="404" y="262" font-size="9.8">• Click a person in a paused video to follow them</text>
+  <text x="404" y="279" font-size="9.8">• Journey, smooth player, exports (confident sightings only)</text>
+  <text x="404" y="296" font-size="9.8">• "Is this the same person?" checks for uncertain links</text>
+  <text x="404" y="313" font-size="9.8">• Label people · Compare models · Investigation cases</text>
+  <!-- user -->
+  <rect x="470" y="346" width="196" height="40" rx="20" fill="#fff" stroke="#8A5C3C" stroke-width="1.5"/>
+  <text x="568" y="371" font-size="11" font-weight="600" text-anchor="middle">User: investigator / labeller</text>
+  <line x1="568" y1="322" x2="568" y2="344" stroke="#8A5C3C" stroke-width="2" marker-start="url(#ar)" marker-end="url(#ar)"/>
+  <!-- training band -->
+  <rect x="14" y="408" width="732" height="158" rx="12" fill="#EEF3EA" stroke="#9DB38F" stroke-width="1.4"/>
+  <text x="30" y="430" font-size="12" font-weight="700" fill="#4F6B40">TRAINING SIDE</text>
+  <text x="140" y="430" font-size="10.5" fill="#4F6B40">separate from the running app · a model joins the registry only if it wins the locked test</text>
+  <g>
+    <rect x="30" y="448" width="152" height="94" rx="9" fill="#fff" stroke="#9DB38F" stroke-width="1.3"/>
+    <text x="106" y="470" font-size="10.5" font-weight="700" text-anchor="middle">Label people</text>
+    <text x="106" y="489" font-size="9" fill="#4A3D35" text-anchor="middle">"Is this the same</text>
+    <text x="106" y="502" font-size="9" fill="#4A3D35" text-anchor="middle">person?" answers,</text>
+    <text x="106" y="515" font-size="9" fill="#4A3D35" text-anchor="middle">second look, leak check</text>
+    <text x="106" y="530" font-size="9" fill="#6F655D" text-anchor="middle">(a page in the web app)</text>
+  </g>
+  <line x1="182" y1="495" x2="206" y2="495" stroke="#6E8B5E" stroke-width="2" marker-end="url(#ag)"/>
+  <g>
+    <rect x="208" y="448" width="152" height="94" rx="9" fill="#fff" stroke="#9DB38F" stroke-width="1.3"/>
+    <text x="284" y="470" font-size="10.5" font-weight="700" text-anchor="middle">Our dataset</text>
+    <text x="284" y="489" font-size="9" fill="#4A3D35" text-anchor="middle">251 labelled people</text>
+    <text x="284" y="502" font-size="9" fill="#4A3D35" text-anchor="middle">practice / mock exam /</text>
+    <text x="284" y="515" font-size="9" fill="#4A3D35" text-anchor="middle">locked exam, split by</text>
+    <text x="284" y="528" font-size="9" fill="#4A3D35" text-anchor="middle">time, with gaps</text>
+  </g>
+  <line x1="360" y1="495" x2="384" y2="495" stroke="#6E8B5E" stroke-width="2" marker-end="url(#ag)"/>
+  <g>
+    <rect x="386" y="448" width="152" height="94" rx="9" fill="#fff" stroke="#9DB38F" stroke-width="1.3"/>
+    <text x="462" y="470" font-size="10.5" font-weight="700" text-anchor="middle">Google Colab GPU</text>
+    <text x="462" y="489" font-size="9" fill="#4A3D35" text-anchor="middle">fine-tuning OSNet-AIN,</text>
+    <text x="462" y="502" font-size="9" fill="#4A3D35" text-anchor="middle">mock exam every round,</text>
+    <text x="462" y="515" font-size="9" fill="#4A3D35" text-anchor="middle">saved after every round</text>
+    <text x="462" y="530" font-size="9" fill="#6F655D" text-anchor="middle">(Tesla T4, free)</text>
+  </g>
+  <line x1="538" y1="495" x2="562" y2="495" stroke="#6E8B5E" stroke-width="2" marker-end="url(#ag)"/>
+  <g>
+    <rect x="564" y="448" width="152" height="94" rx="9" fill="#fff" stroke="#9DB38F" stroke-width="1.3"/>
+    <text x="640" y="470" font-size="10.5" font-weight="700" text-anchor="middle">Locked test</text>
+    <text x="640" y="489" font-size="9" fill="#4A3D35" text-anchor="middle">strangers only,</text>
+    <text x="640" y="502" font-size="9" fill="#4A3D35" text-anchor="middle">scored once;</text>
+    <text x="640" y="515" font-size="9" fill="#4A3D35" text-anchor="middle">keep whichever</text>
+    <text x="640" y="528" font-size="9" fill="#4A3D35" text-anchor="middle">model wins</text>
+  </g>
+  <path d="M716 495 H738 V160" fill="none" stroke="#6E8B5E" stroke-width="1.8" stroke-dasharray="5 4"/>
+  <path d="M738 168 V158" fill="none" stroke="#6E8B5E" stroke-width="1.8" marker-end="url(#ag)"/>
+  <rect x="664" y="372" width="76" height="28" rx="6" fill="#fff" stroke="none"/>
+  <text x="702" y="384" font-size="8.6" fill="#4F6B40" text-anchor="middle">only if it</text>
+  <text x="702" y="396" font-size="8.6" fill="#4F6B40" text-anchor="middle">wins</text>
+</svg>
+<p class="cap">Brown arrows: the running app, from video to answers. Green: the training side, which feeds the app only through the model registry and only when a model wins the locked test. Everything runs on the laptop except GPU training, which runs on Google Colab.</p>
+</div>
+
+<h3>Why the high-level design is this way</h3>
+<table>
+<tr><th style="width:32%">Design choice</th><th>Plain reason</th></tr>
+<tr><td>Everything runs locally and offline</td><td>It is camera footage of real people: nothing is uploaded and no internet is needed.</td></tr>
+<tr><td>Pipeline separate from the web app</td><td>The heavy work runs in the background while the screen stays responsive. The same pipeline also runs from the command line for experiments and scoring.</td></tr>
+<tr><td>A <b>model registry</b> with measured thresholds</td><td>A model and its "same person" line always travel together, so nobody can pair a model with the wrong settings.</td></tr>
+<tr><td>Training separate from running</td><td>The app runs without PyTorch (the laptop's Windows security blocks it); training runs on a GPU in the cloud and must pass the locked test before it can reach the app.</td></tr>
+<tr><td>Honest results only</td><td>The journey, player and exports show only confident or human-confirmed sightings; uncertain ones become questions.</td></tr>
+</table>
+
+<h2 class="pb">3. Low-level design (LLD): inside the pipeline</h2>
+<p>Inside the pipeline, the work is split into stages that run <b>at the same time</b> (threads), like an assembly line: while one stage finds people in frame 100, the next is already following people from frame 99.</p>
+<div class="figure">
+<svg viewBox="0 0 760 210" width="100%" role="img" aria-label="Pipeline threads">
+  <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8A5C3C"/></marker></defs>
+  <g font-size="10">
+    <rect x="8" y="30" width="128" height="104" rx="9" fill="#fff" stroke="#8A5C3C" stroke-width="1.4"/>
+    <text x="72" y="52" font-weight="700" text-anchor="middle" font-size="11">Camera readers</text>
+    <text x="72" y="67" text-anchor="middle" fill="#8A5C3C" font-weight="600">× 7 (one per camera)</text>
+    <text x="72" y="86" text-anchor="middle" fill="#4A3D35" font-size="9">decode, resize,</text>
+    <text x="72" y="99" text-anchor="middle" fill="#4A3D35" font-size="9">motion score</text>
+    <text x="72" y="122" text-anchor="middle" fill="#6F655D" font-size="8.8">iGPU video engine</text>
+
+    <rect x="160" y="30" width="128" height="104" rx="9" fill="#fff" stroke="#8A5C3C" stroke-width="1.4"/>
+    <text x="224" y="52" font-weight="700" text-anchor="middle" font-size="11">Detector workers</text>
+    <text x="224" y="67" text-anchor="middle" fill="#8A5C3C" font-weight="600">small pool</text>
+    <text x="224" y="86" text-anchor="middle" fill="#4A3D35" font-size="9">YOLO11m; skips empty,</text>
+    <text x="224" y="99" text-anchor="middle" fill="#4A3D35" font-size="9">unchanging scenes</text>
+    <text x="224" y="122" text-anchor="middle" fill="#6F655D" font-size="8.8">iGPU via OpenVINO</text>
+
+    <rect x="312" y="30" width="128" height="104" rx="9" fill="#F3E9DF" stroke="#8A5C3C" stroke-width="1.6"/>
+    <text x="376" y="52" font-weight="700" text-anchor="middle" font-size="11">Analysis thread</text>
+    <text x="376" y="67" text-anchor="middle" fill="#8A5C3C" font-weight="600">× 1, in time order</text>
+    <text x="376" y="86" text-anchor="middle" fill="#4A3D35" font-size="9">tracking, clean-picture</text>
+    <text x="376" y="99" text-anchor="middle" fill="#4A3D35" font-size="9">rules, matching, IDs</text>
+    <text x="376" y="122" text-anchor="middle" fill="#6F655D" font-size="8.8">CPU (light work)</text>
+
+    <rect x="464" y="30" width="128" height="104" rx="9" fill="#fff" stroke="#8A5C3C" stroke-width="1.4"/>
+    <text x="528" y="52" font-weight="700" text-anchor="middle" font-size="11">Re-ID worker</text>
+    <text x="528" y="67" text-anchor="middle" fill="#8A5C3C" font-weight="600">× 1, batched</text>
+    <text x="528" y="86" text-anchor="middle" fill="#4A3D35" font-size="9">Intel 0277 embeddings,</text>
+    <text x="528" y="99" text-anchor="middle" fill="#4A3D35" font-size="9">swap checks</text>
+    <text x="528" y="122" text-anchor="middle" fill="#6F655D" font-size="8.8">iGPU via OpenVINO</text>
+
+    <rect x="616" y="30" width="136" height="104" rx="9" fill="#fff" stroke="#8A5C3C" stroke-width="1.4"/>
+    <text x="684" y="52" font-weight="700" text-anchor="middle" font-size="11">Log writer</text>
+    <text x="684" y="67" text-anchor="middle" fill="#8A5C3C" font-weight="600">× 1</text>
+    <text x="684" y="86" text-anchor="middle" fill="#4A3D35" font-size="9">CSV, pictures, index,</text>
+    <text x="684" y="99" text-anchor="middle" fill="#4A3D35" font-size="9">progress for the screen</text>
+    <text x="684" y="122" text-anchor="middle" fill="#6F655D" font-size="8.8">CPU</text>
+  </g>
+  <g stroke="#8A5C3C" stroke-width="2">
+    <line x1="136" y1="82" x2="158" y2="82" marker-end="url(#a2)"/>
+    <line x1="288" y1="82" x2="310" y2="82" marker-end="url(#a2)"/>
+    <line x1="440" y1="70" x2="462" y2="70" marker-end="url(#a2)"/>
+    <line x1="462" y1="96" x2="442" y2="96" marker-end="url(#a2)"/>
+    <line x1="592" y1="82" x2="614" y2="82" marker-end="url(#a2)"/>
+  </g>
+  <text x="380" y="168" font-size="10" fill="#6F655D" text-anchor="middle">Arrows are small waiting lines (bounded queues): memory stays flat on long videos.</text>
+  <text x="380" y="186" font-size="10" fill="#6F655D" text-anchor="middle">Re-ID results come back at a fixed step, so the same video always gives the same IDs (reproducible).</text>
+</svg>
+</div>
+<table>
+<tr><th style="width:30%">Low-level detail</th><th style="width:35%">Plain explanation</th><th>Why (with evidence)</th></tr>
+<tr><td>Decoding on the graphics chip's video engine</td><td>Dedicated hardware unpacks the video</td><td>Software: ~22 ms per frame; hardware: ~2.7 ms. Decoding was the first bottleneck.</td></tr>
+<tr><td><b>Keyframe-only decoding</b></td><td>Only unpack the frames we actually analyse</td><td>30 s of video: 13.5 s → 0.9 s</td></tr>
+<tr><td>Automatic <b>device placement</b></td><td>Each model is timed on every chip and placed on the fastest</td><td>Detector: 37 ms on the CPU vs 7.2 ms on the iGPU</td></tr>
+<tr><td><b>Motion gate</b></td><td>Skip the detector when a camera shows an empty, unchanging scene</td><td>Saves work on quiet cameras; a keep-alive check every 2 s</td></tr>
+<tr><td>Batched Re-ID</td><td>Pictures of many people are recognised in one call</td><td>3 pictures cost 3, not a fixed batch of 16</td></tr>
+<tr><td>One analysis thread in <b>time order</b></td><td>Decisions follow the order things happened</td><td>Identities stay consistent across cameras</td></tr>
+</table>
+
+<h3>The matching rules (how "same person" is decided)</h3>
+<ol>
+<li><b>Clean pictures only.</b> A picture where someone else covers more than 20% of the person, or that is cut by the frame edge, is not used.</li>
+<li><b>Enough evidence.</b> At least 2 clean pictures and a person at least 100 px tall, or the link can never be confident.</li>
+<li><b>Three levels</b> with <b>calibrated thresholds</b>: strong (closer than 0.46 and clearly closer than anyone else), possible (closer than 0.64: shown as "Is this the same person?"), or new.</li>
+<li><b>Anchors.</b> Several reference pictures per person that are never thrown away, and only strong links may teach new views, so one wrong guess cannot snowball.</li>
+<li><b>Common sense.</b> One person cannot be two tracks in one camera; warm vs cool clothing never gives a strong link; pictures a reviewer rejected count as "not this person".</li>
+<li><b>Swap check.</b> Selected people are re-checked every second; after 2 failures in a row the track is cut where the tracker swapped people.</li>
+</ol>
+
+<h2 class="pb">4. Which models I chose, and why</h2>
+<p>The rule: <b>choose by measurement on our own footage, among models that run comfortably on an ordinary laptop</b> (ThinkPad T14, Intel Core Ultra 5). Nothing was chosen because it was popular.</p>
+<table>
+<tr><th style="width:14%">Job</th><th style="width:20%">Plain meaning</th><th style="width:20%">Chosen</th><th>How it was chosen (the evidence)</th></tr>
+<tr><td><b>Detector</b></td><td>Draws a box around every person</td><td><b>YOLO11m at 960 px</b></td><td>YOLO11 sizes compared against the most careful model as the reference (YOLO11x at 1280 px). YOLO11n at 640 px found <b>65%</b> of recognisable people; YOLO11m at 960 px found <b>94%</b>. YOLO11x is more accurate still, but too heavy for a laptop.</td></tr>
+<tr><td><b>Tracker</b></td><td>Follows each box within one camera</td><td><b>ByteTrack</b> + swap check</td><td>A standard, fast motion tracker, written in plain NumPy because the usual library needs PyTorch. The appearance swap check catches its mistakes in crowds.</td></tr>
+<tr><td><b>Re-ID</b></td><td>"Is this the same person?" across cameras</td><td><b>Intel person-reidentification-retail-0277</b></td><td>Several OSNet and Intel models benchmarked on our footage. Intel 0277 separated people best: <b>d′ 10.8 vs 6.8</b>, <b>0 wrong of 1,266</b> pairs of different people (old model 17.2%). Confirmed on human-checked strangers: <b>mAP 0.954 vs 0.654</b>, first guess right <b>31 of 32</b> vs 23.</td></tr>
+<tr><td><b>Our trained models</b></td><td>Versions trained on our people</td><td>Tested, not adopted (yet)</td><td>OSNet-AIN fine-tuned on a Colab GPU: 0.742 on strangers. Intel 0277 + our own trained layer: 0.957 on strangers but fewer links in the whole app. Intel 0277 stays until a trained model wins the locked test.</td></tr>
+</table>
+<div class="plain">we tried the candidates on our own videos, kept the one that made the fewest mistakes, and wrote the scores down. "Why not the biggest models?" Because the system must run on an ordinary laptop: the biggest models would turn a 35-minute recording into many hours of waiting.</div>
+
+<h2>5. Bottlenecks and how each was overcome</h2>
+<table>
+<tr><th style="width:20%">Bottleneck</th><th style="width:38%">What went wrong (plain)</th><th>The fix (technical term) and the result</th></tr>
+<tr><td>Slow video decoding</td><td>Unpacking video used most of the processor</td><td>Hardware decoding on the iGPU and keyframe-only decoding: 13.5 s → 0.9 s per 30 s of video</td></tr>
+<tr><td>Serial loop</td><td>Each step waited for the previous one</td><td>Parallel stages with bounded queues: 246.9 s → 30.0 s for 7 cameras × 30 s</td></tr>
+<tr><td>Missed people</td><td>The small detector missed 1 in 3 people, breaking tracks</td><td>Bigger detector, sharper input: 65% → 94%</td></tr>
+<tr><td>Weak recognition</td><td>Different people looked "the same" 17.2% of the time</td><td>Better Re-ID model: 0 of 1,266</td></tr>
+<tr><td>Guessed decision line</td><td>The "same person" cut-off was a guess</td><td><b>Calibrated thresholds</b> measured from data (strict 0.46, possible 0.64)</td></tr>
+<tr><td>Slow drift</td><td>Wrong matches gradually changed a person's stored look</td><td><b>Anchors</b> never forgotten; only strong links teach</td></tr>
+<tr><td>Crowds and swaps</td><td>Overlapping people; the box jumps to someone else</td><td><b>Clean-picture rule</b> and the <b>swap check</b></td></tr>
+<tr><td>No proof of accuracy</td><td>Nobody knew how often the app was right</td><td><b>Answer key</b> from the labelling exercise: precision 0.976 across cameras</td></tr>
+<tr><td>Training memorised</td><td>The trained model learned its 175 people by heart (<b>overfitting</b>)</td><td>Caught by the <b>locked test</b>; next: more people, a bigger mock exam, a "don't forget" rule (<b>distillation</b>)</td></tr>
+</table>
+
+<h2>6. Key design decisions</h2>
+<ol>
+<li><b>Accuracy over speed.</b> A wrong ID on a stranger is worse than a missed link, so we accepted ~0.33× real time instead of ~1×.</li>
+<li><b>No model menu.</b> The app uses the measured best, so a weak model cannot be picked by accident. The Compare page still allows research.</li>
+<li><b>People only.</b> Car and number-plate tracking were removed so all effort goes into following people.</li>
+<li><b>No PyTorch in the app.</b> Windows Smart App Control blocks it on this laptop and we kept that security setting. The app runs on ONNX Runtime and OpenVINO, which are signed and trusted. Training runs on Colab.</li>
+<li><b>Click-to-track.</b> Select a person by clicking them in a paused video, instead of uploading reference photos.</li>
+<li><b>Honest evaluation.</b> Split by time with gaps, a leak check, a locked test scored once, and every result logged, including failures.</li>
+</ol>
+
+<h2>7. Evidence of ownership and research</h2>
+<table>
+<tr><th style="width:34%">Evidence</th><th>What it shows</th></tr>
+<tr><td class="mono">docs/ACCURACY_LOG.md</td><td>Every measurement, value changed and decision, with dates and reasons</td></tr>
+<tr><td class="mono">comparisons/</td><td>The raw benchmark results behind each model choice</td></tr>
+<tr><td class="mono">models/registry.yaml</td><td>Every model with its source, licence, training data and calibrated thresholds</td></tr>
+<tr><td>Our own dataset</td><td>251 labelled people from about an hour of "same person?" answers, with a second look and a leak check</td></tr>
+<tr><td>Our own tools</td><td>The labelling page, the app scorer (<span class="mono">tools/score_run.py</span>), the link diagnosis (<span class="mono">tools/link_diagnosis.py</span>), and the training script with checkpoints (<span class="mono">training/train_osnet.py</span>)</td></tr>
+<tr><td>Git history</td><td>30+ commits showing each phase, from baseline to speed to accuracy to training</td></tr>
+<tr><td>Automated tests</td><td>54 tests that pass</td></tr>
+</table>
+<div class="callout"><b>The short answer for a supervisor:</b> "I measured before choosing, chose the most accurate models a laptop can run, fixed the bottlenecks one by one (first speed, then accuracy), built my own answer key to prove the results, and tested my own trained models honestly, including when they did not win."</div>
+
+</body>
+</html>

@@ -1325,6 +1325,10 @@ class Pipeline:
         tracks = self.active[camera_id]
         camera_step = self.camera_steps[camera_id]
         min_frames = self.config.get("min_track_frames", 5)
+        # Watch a person for a few seconds before deciding (pictures spread over that time describe
+        # them far better than their first second); the track is still live, so the "same moment"
+        # safety rules keep working. Tracks that end sooner are decided when they end.
+        min_seconds = float(self.config.get("min_track_seconds", 0) or 0)
         buffer_steps = self.buffer_steps_by_camera.get(camera_id, self.buffer_steps)
         ended = [t for t in tracks.values() if camera_step - t["last_seen_step"] > buffer_steps]
         # person_id_timing: "early" decides a person's ID after min_track_frames
@@ -1335,7 +1339,8 @@ class Pipeline:
         early = self.config.get("person_id_timing", "early") != "at_end"
         newly_stable = [t for tid, t in tracks.items()
                         if early and tid in seen_ids and not t["finalized"] and not t["pending"]
-                        and t["frames_seen"] >= min_frames and self._quality_ok(t)]
+                        and t["frames_seen"] >= min_frames and self._quality_ok(t)
+                        and now - t["first_time"] >= min_seconds]
         ended_persons = [t for t in ended if not t["finalized"] and not t["pending"]]
         for track in ended:
             track["ended"] = True
